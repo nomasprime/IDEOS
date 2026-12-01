@@ -54,3 +54,17 @@
           when: >-
             not aws_cao_settings_file.stat.exists or
             (aws_cao_settings.content | b64decode | from_json).get('terminal', {}).get('backend') != 'herdr'
+
+- name: install CAO supervisor and worker profiles
+  ansible.builtin.copy:
+    src: agent-store/
+    dest: "{{ ansible_env.CAO_HOME_DIR | default(ansible_env.HOME ~ '/.aws/cli-agent-orchestrator', true) }}/agent-store/"
+    directory_mode: "0700"
+    mode: "0600"
+
+- name: install Codex profile for CAO
+  ansible.builtin.copy:
+    src: codex/
+    dest: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}/"
+    directory_mode: "0700"
+    mode: "0600"
