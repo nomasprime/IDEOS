@@ -9,3 +9,18 @@
     dest: ~/.tmux.conf
     force: yes
     src: .tmux.conf
+
+- name: remove the old iTerm2 tmux auto-attach hook
+  when: ansible_os_family == 'Darwin'
+  block:
+    - name: check for the Zsh login file
+      ansible.builtin.stat:
+        path: ~/.zlogin
+      register: tmux_zlogin
+
+    - name: remove the IDEOS auto-attach block
+      ansible.builtin.blockinfile:
+        path: ~/.zlogin
+        marker: "# {mark} tmux iTerm2 auto-attach"
+        state: absent
+      when: tmux_zlogin.stat.exists

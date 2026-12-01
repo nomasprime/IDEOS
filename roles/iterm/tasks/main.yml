@@ -17,3 +17,14 @@
 
 - name: change PrefsCustomFolder to files
   command: defaults write com.googlecode.iterm2.plist PrefsCustomFolder -string "{{ role_path }}/files"
+
+- name: create the iTerm2 dynamic profiles directory
+  ansible.builtin.file:
+    path: ~/Library/Application Support/iTerm2/DynamicProfiles
+    state: directory
+
+- name: install tmux and Herdr iTerm2 profiles
+  ansible.builtin.template:
+    src: ideos.json.j2
+    dest: ~/Library/Application Support/iTerm2/DynamicProfiles/ideos.json
+    mode: "0600"
