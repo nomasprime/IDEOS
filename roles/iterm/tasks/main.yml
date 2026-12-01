@@ -1,8 +1,16 @@
 ---
+- name: check for an existing iTerm2 installation
+  ansible.builtin.stat:
+    path: /Applications/iTerm.app/Contents/MacOS/iTerm2
+    get_checksum: false
+    get_mime: false
+  register: iterm_executable
+
 - name: install iterm
   homebrew_cask:
     name: iterm2
     state: present
+  when: not iterm_executable.stat.exists
 
 - name: change LoadPrefsFromCustomFolder to true
   command: defaults write com.googlecode.iterm2.plist LoadPrefsFromCustomFolder -bool true
