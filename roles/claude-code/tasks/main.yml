@@ -1,0 +1,5 @@
+---
+- name: install Claude Code
+  homebrew_cask:
+    name: claude-code
+    state: present
