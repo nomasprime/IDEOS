@@ -1,0 +1,29 @@
+---
+- name: install the paired agent skills refresh
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ ansible_env.HOME }}/.local/share/ideos/agent-skills/bin/"
+    directory_mode: "0700"
+    mode: "0600"
+  loop:
+    - refresh.py
+    - providers.py
+    - legacy.py
+
+- name: refresh and verify Addy's skills in Claude Code and Codex
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts.python.executable }}"
+      - "{{ ansible_env.HOME }}/.local/share/ideos/agent-skills/bin/refresh.py"
+      - --state-dir
+      - "{{ ansible_env.HOME }}/.local/share/ideos/agent-skills"
+      - --agents-dir
+      - "{{ ansible_env.HOME }}/.agents"
+      - --agent-store
+      - "{{ ansible_env.CAO_HOME_DIR | default(ansible_env.HOME ~ '/.aws/cli-agent-orchestrator', true) }}/agent-store"
+  environment:
+    PATH: "{{ ansible_env.HOME }}/.asdf/shims:{{ brew['prefix'] }}/bin:{{ ansible_env.PATH }}"
+    CODEX_HOME: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
+    CLAUDE_CONFIG_DIR: "{{ ansible_env.CLAUDE_CONFIG_DIR | default(ansible_env.HOME ~ '/.claude', true) }}"
+  register: agent_skills_refresh
+  changed_when: agent_skills_refresh.stdout.startswith('changed ')

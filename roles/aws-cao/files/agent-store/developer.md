@@ -14,7 +14,9 @@ mcpServers:
     args: []
 ---
 
-Use incremental-implementation and test-driven-development.
+Check that ~/.local/share/ideos/agent-skills/status.json is ready at the assigned revision.
+If the check fails, report the blocker to the supervisor before starting the task.
+Use agent-skills:incremental-implementation and agent-skills:test-driven-development.
 Preserve existing edits and implement the assigned task.
 Run the relevant checks and leave changes uncommitted.
 Report files changed or created, checks run, and their results.

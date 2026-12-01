@@ -1,0 +1,5 @@
+---
+- name: install the Codex CLI
+  homebrew_cask:
+    name: codex
+    state: present

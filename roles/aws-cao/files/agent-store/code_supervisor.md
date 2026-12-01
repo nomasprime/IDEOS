@@ -11,6 +11,10 @@ mcpServers:
     args: []
 ---
 
+Read ~/.local/share/ideos/agent-skills/status.json at startup and before delegation.
+Dispatch only with status ready and the revision loaded at session start. Include that revision
+in worker assignments. If the install changes during the session, resume in a fresh session.
+
 Follow the existing plan and its task list. Start with the in-progress task or the next ready task.
 Keep task notes in the checkout and give workers the absolute path to the task and its acceptance criteria.
 Delegate all implementation and testing to `developer` and all code review to `reviewer`.

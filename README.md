@@ -11,6 +11,10 @@ Ansible configuration for IDEOS workstations.
 
 Both groups are children of `ideos` in `etc/hosts`.
 
+Both groups install Claude Code and the Codex CLI. Bootstrap fetches Addy
+Osmani’s latest skills and verifies that both providers load the same revision
+before CAO delegates work. [Installation and recovery guide](spec/SPEC-agent-skills-installation.md)
+
 ## Local Setup
 
 Install command line developer tools:
