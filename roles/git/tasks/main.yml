@@ -60,5 +60,7 @@
     argv:
       - "{{ brew['prefix'] }}/bin/mr-scan"
       - "{{ git['organisation_email_base'] }}"
+  environment:
+    PATH: "{{ brew['prefix'] }}/bin:{{ ansible_env.PATH }}"
   register: myrepos_scan
   changed_when: "'Registered 0 repositories' not in myrepos_scan.stdout"

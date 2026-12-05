@@ -2,6 +2,11 @@
 
 set -u
 
+if ! command -v mr >/dev/null 2>&1; then
+  printf 'mr-scan: mr not found on PATH\n' >&2
+  exit 1
+fi
+
 config="${MR_CONFIG:-$HOME/.mrconfig}"
 registered_file="$(mktemp "${TMPDIR:-/tmp}/mr-scan.XXXXXX")"
 registered_count=0
@@ -33,6 +38,7 @@ is_registered() {
 
 register_repo() {
   local repo="$1"
+  local output
 
   if is_registered "$repo"; then
     existing_count=$((existing_count + 1))
@@ -45,12 +51,12 @@ register_repo() {
     return
   fi
 
-  if mr -q -c "$config" register "$repo" >/dev/null 2>&1; then
+  if output="$(mr -q -c "$config" register "$repo" 2>&1)"; then
     printf 'Registered %s\n' "$repo"
     printf '%s\n' "$repo" >> "$registered_file"
     registered_count=$((registered_count + 1))
   else
-    printf 'mr-scan: failed to register %s\n' "$repo" >&2
+    printf 'mr-scan: failed to register %s: %s\n' "$repo" "$output" >&2
     failed_count=$((failed_count + 1))
   fi
 }
