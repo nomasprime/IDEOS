@@ -4,6 +4,14 @@
     name: uv
     state: present
 
+- name: manage PATH
+  blockinfile:
+    block: |
+      [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || export PATH="$HOME/.local/bin:$PATH"
+    create: yes
+    marker: "# {mark} {{ role_path|basename }} manage PATH"
+    path: ~/.zshenv
+
 - name: manage config directory
   file:
     path: ~/.config/uv
