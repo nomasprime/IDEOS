@@ -1,0 +1,13 @@
+---
+- name: check for an existing Affinity installation
+  ansible.builtin.stat:
+    path: /Applications/Affinity.app
+    get_checksum: false
+    get_mime: false
+  register: affinity_app
+
+- name: install affinity
+  homebrew_cask:
+    name: affinity
+    state: present
+  when: not affinity_app.stat.exists
