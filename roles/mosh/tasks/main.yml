@@ -1,0 +1,5 @@
+---
+- name: install mosh
+  homebrew:
+    name: mosh
+    state: present

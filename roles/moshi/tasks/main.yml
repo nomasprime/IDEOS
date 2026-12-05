@@ -1,0 +1,82 @@
+---
+- name: tap moshi repository
+  homebrew_tap:
+    name: rjyo/moshi
+    state: present
+
+- name: trust moshi repository
+  command: "{{ brew['prefix'] }}/bin/brew trust rjyo/moshi"
+  register: moshi_trust
+  # Homebrew prints "Already trusted tap: ..." without changing existing trust
+  changed_when: "'Trusted tap: rjyo/moshi' in moshi_trust.stdout_lines"
+
+- name: install moshi-hook
+  homebrew:
+    name: moshi-hook
+    state: present
+
+- name: check Codex configuration directory
+  ansible.builtin.stat:
+    path: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
+  register: moshi_codex_home
+
+- name: create Codex configuration directory when missing
+  ansible.builtin.file:
+    path: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
+    state: directory
+    mode: "0700"
+  when: not moshi_codex_home.stat.exists
+
+- name: check Codex shared background server feature
+  ansible.builtin.command:
+    argv: ["{{ brew['prefix'] }}/bin/codex", features, list]
+  environment:
+    CODEX_HOME: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
+  register: moshi_codex_features
+  changed_when: false
+  check_mode: false
+  # Codex requires an existing CODEX_HOME; check mode must not create it
+  when: not ansible_check_mode or moshi_codex_home.stat.exists
+
+- name: disable Codex shared background server before installing hooks
+  ansible.builtin.command:
+    argv: ["{{ brew['prefix'] }}/bin/codex", features, disable, daemon_auto_start]
+  environment:
+    CODEX_HOME: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
+  when: >-
+    moshi_codex_features.stdout_lines | default([]) |
+    select('match', '^daemon_auto_start\s+.*\s+false\s*$') | list | length == 0
+  changed_when: true
+
+- name: detect existing Claude Moshi hooks
+  ansible.builtin.shell: >-
+    if test -f {{ (ansible_env.CLAUDE_CONFIG_DIR | default(ansible_env.HOME ~ '/.claude', true) ~ '/settings.json') | quote }};
+    then grep -Fq -- "moshi-hook' claude-hook"
+    {{ (ansible_env.CLAUDE_CONFIG_DIR | default(ansible_env.HOME ~ '/.claude', true) ~ '/settings.json') | quote }};
+    else exit 1; fi
+  register: moshi_claude_hooks
+  changed_when: false
+  failed_when: moshi_claude_hooks.rc not in [0, 1]
+  check_mode: false
+
+- name: detect existing Codex Moshi hooks
+  ansible.builtin.shell: >-
+    if test -f {{ (ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) ~ '/hooks.json') | quote }};
+    then grep -Fq -- moshi-hook
+    {{ (ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) ~ '/hooks.json') | quote }};
+    else exit 1; fi
+  register: moshi_codex_hooks
+  changed_when: false
+  failed_when: moshi_codex_hooks.rc not in [0, 1]
+  check_mode: false
+
+- name: install Moshi agent hooks when missing
+  ansible.builtin.shell: >-
+    {{ (brew['prefix'] ~ '/bin/moshi-hook') | quote }}
+    install --target claude,codex </dev/null
+  environment:
+    CODEX_HOME: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
+    CLAUDE_CONFIG_DIR: "{{ ansible_env.CLAUDE_CONFIG_DIR | default(ansible_env.HOME ~ '/.claude', true) }}"
+  when: moshi_claude_hooks.rc != 0 or moshi_codex_hooks.rc != 0
+  # The installer prints "installed" even when hooks already exist
+  changed_when: true

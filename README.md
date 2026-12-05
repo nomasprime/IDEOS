@@ -84,6 +84,23 @@ Other Macs can still connect to `SAM` over Tailscale for shell access:
 ssh sam@SAM
 ```
 
+For iOS shell access to herdr sessions, bootstrap installs `mosh`, Moshi's
+host helper (`moshi-hook`), and its Claude Code and Codex hooks. It also turns
+off Codex's shared background server so hook installation is non-interactive.
+Connect Tailscale on your phone, then pair Moshi with `SAM` using Easy Pair:
+
+1. On `SAM`, turn off Tailscale SSH with `tailscale set --ssh=false` and keep
+   macOS Remote Login enabled for `sam` — Easy Pair relies on the OS sshd and
+   the account's `authorized_keys`
+2. Run `moshi-hook host setup` on `SAM` (not from the phone)
+3. In Moshi on your phone, open Easy Pair and scan the QR code shown on `SAM`
+   — treat the QR as a temporary access token and do not share it
+4. Run `moshi-hook doctor` on `SAM` to check the setup
+
+Connect to `sam@<SAM tailscale IP>`. If `mosh-server` is not found on PATH,
+set the client's server command to `/opt/homebrew/bin/mosh-server`. If the
+macOS firewall is enabled, allow incoming connections for `mosh-server`.
+
 ## Useful Commands
 
 List the inventory:

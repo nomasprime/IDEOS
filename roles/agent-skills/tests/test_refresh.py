@@ -50,7 +50,11 @@ class RefreshTest(unittest.TestCase):
         self.state = self.root / "state"
         settings = Path(self.env["CLAUDE_CONFIG_DIR"]) / "settings.json"
         settings.parent.mkdir()
-        settings.write_text('{"env": {"KEEP_THIS": "yes"}}')
+        self.moshi_hooks = {"Stop": [{"hooks": [{"type": "command", "command":
+            "'/opt/homebrew/bin/moshi-hook' claude-hook"}]}]}
+        self.moshi_plugin = str(settings.parent / "moshi-plugin")
+        settings.write_text(json.dumps({"hooks": self.moshi_hooks, "env": {
+            "KEEP_THIS": "yes", "CLAUDE_CODE_PLUGIN_DIRS": self.moshi_plugin}}))
         (codex / "config.toml").write_text('model_reasoning_effort = "medium"\n')
 
     def put(self, filename, payload):
@@ -158,6 +162,8 @@ class RefreshTest(unittest.TestCase):
         restored.verify()
         settings = json.loads((Path(self.env["CLAUDE_CONFIG_DIR"]) / "settings.json").read_text())
         self.assertEqual(settings["env"]["KEEP_THIS"], "yes")
+        self.assertEqual(settings["hooks"], self.moshi_hooks)
+        self.assertEqual(settings["env"]["CLAUDE_CODE_PLUGIN_DIRS"], self.moshi_plugin)
         self.assertIn('model_reasoning_effort = "medium"', (Path(live) / "config.toml").read_text())
 
     def test_first_install_rejects_missing_references_before_live_registration(self):
