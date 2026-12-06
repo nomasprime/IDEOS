@@ -1,0 +1,16 @@
+---
+- name: install ComfyUI on Apple Silicon
+  when: ansible_architecture == 'arm64'
+  block:
+    - name: check for an existing ComfyUI installation
+      ansible.builtin.stat:
+        path: "/Applications/Comfy Desktop.app"
+        get_checksum: false
+        get_mime: false
+      register: comfyui_app
+
+    - name: install comfyui
+      homebrew_cask:
+        name: comfy
+        state: present
+      when: not comfyui_app.stat.exists
