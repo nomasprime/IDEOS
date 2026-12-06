@@ -1,0 +1,13 @@
+---
+- name: check for an existing Blender installation
+  ansible.builtin.stat:
+    path: /Applications/Blender.app
+    get_checksum: false
+    get_mime: false
+  register: blender_app
+
+- name: install blender
+  homebrew_cask:
+    name: blender
+    state: present
+  when: not blender_app.stat.exists
