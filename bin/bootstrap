@@ -70,4 +70,10 @@ else
   echo 'Skipping initializing inventory'
 fi
 
-ansible-playbook --ask-become-pass --diff site.yml "$@"
+IFS= read -rs -p 'BECOME password: ' ansible_become_password
+printf '\n'
+
+ansible-playbook --extra-vars @<(
+  printf '%s' "$ansible_become_password" |
+    python -c 'import json, sys; json.dump({"ansible_become_password": sys.stdin.read()}, sys.stdout)'
+) --diff site.yml "$@"
