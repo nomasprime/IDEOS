@@ -1,0 +1,13 @@
+---
+- name: check for an existing OBS installation
+  ansible.builtin.stat:
+    path: /Applications/OBS.app
+    get_checksum: false
+    get_mime: false
+  register: obs_app
+
+- name: install obs
+  homebrew_cask:
+    name: obs
+    state: present
+  when: not obs_app.stat.exists
