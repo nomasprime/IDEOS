@@ -1,0 +1,14 @@
+---
+- name: check for an existing VCV Rack installation
+  ansible.builtin.stat:
+    path: /Applications/VCV Rack 2 Free.app
+    get_checksum: false
+    get_mime: false
+  register: vcv_rack_app
+
+- name: install vcv-rack
+  homebrew_cask:
+    name: vcv-rack
+    state: present
+    sudo_password: "{{ ansible_become_password | default(omit) }}"
+  when: not vcv_rack_app.stat.exists
