@@ -1,6 +1,6 @@
 # Rebuild CAO agents on IDEOS-owned skills
 
-Status: Approved. Tasks 1 and 1a complete, not yet provisioned on any host. Task 2 next. Skills and profiles wait for the workflow definition under Next. Replaces `spec/SPEC-agent-skills-installation.md`, which task 1 deletes; it remains in git history.
+Status: Approved. Tasks 1, 1a and 2 complete, not yet provisioned on any host. Skills and profiles wait for the workflow definition under Next. Replaces `spec/SPEC-agent-skills-installation.md`, which task 1 deletes; it remains in git history.
 
 ## Objective
 

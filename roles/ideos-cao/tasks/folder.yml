@@ -1,0 +1,150 @@
+---
+- name: preview CAO registration when installation is pending
+  ansible.builtin.debug:
+    msg: "Would add {{ ideos_cao_destination }} to {{ ideos_cao_kind }}.extra_dirs after aws-cao installs CAO"
+  changed_when: true
+  when: ansible_check_mode and not ideos_cao_available
+
+- name: read the current CAO extra directories
+  ansible.builtin.command:
+    argv: ["{{ ideos_cao_tool_bin.stdout }}/cao", config, get, "{{ ideos_cao_kind }}.extra_dirs"]
+    chdir: "{{ ansible_env.HOME }}"
+  register: ideos_cao_extra_dirs
+  changed_when: false
+  check_mode: false
+  when: ideos_cao_available
+
+- name: inventory repository files including hidden entries
+  ansible.builtin.find:
+    paths: "{{ ideos_cao_source }}"
+    recurse: true
+    hidden: true
+    file_type: any
+    excludes: [.gitkeep]
+  delegate_to: localhost
+  register: ideos_cao_source_tree
+
+- name: require a readable source tree without symlinks or special files
+  ansible.builtin.assert:
+    that:
+      - ideos_cao_source_tree.skipped_paths | length == 0
+      - ideos_cao_source_tree.files | rejectattr('isdir') | rejectattr('isreg') | list | length == 0
+    fail_msg: "IDEOS CAO sources must be directories and regular files: {{ ideos_cao_source }}"
+
+- name: inspect the owned folder without following a symlink
+  ansible.builtin.stat:
+    path: "{{ ideos_cao_destination }}"
+    follow: false
+    get_checksum: false
+  register: ideos_cao_root
+
+- name: replace a conflicting file or symlink at the owned folder
+  ansible.builtin.file:
+    path: "{{ ideos_cao_destination }}"
+    state: absent
+  when:
+    - ideos_cao_root.stat.exists
+    - not ideos_cao_root.stat.isdir or ideos_cao_root.stat.islnk
+  register: ideos_cao_root_replaced
+
+- name: inspect existing entries without following directory links
+  ansible.builtin.find:
+    paths: "{{ ideos_cao_destination }}"
+    recurse: true
+    hidden: true
+    file_type: any
+    follow: false
+  when:
+    - ideos_cao_root.stat.isdir | default(false)
+    - not ideos_cao_root.stat.islnk | default(false)
+  register: ideos_cao_existing
+
+- name: replace entries whose types conflict with the repository
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  vars:
+    ideos_cao_relative: "{{ item.path | relpath(ideos_cao_destination) }}"
+    ideos_cao_original: "{{ ideos_cao_source }}/{{ ideos_cao_relative }}"
+    ideos_cao_directories: "{{ ideos_cao_source_tree.files | selectattr('isdir') | map(attribute='path') | list }}"
+    ideos_cao_files: "{{ ideos_cao_source_tree.files | selectattr('isreg') | map(attribute='path') | list }}"
+  when: >-
+    (ideos_cao_original in ideos_cao_directories and not item.isdir) or
+    (ideos_cao_original in ideos_cao_files and not item.isreg)
+  loop: "{{ ideos_cao_existing.files | default([]) | sort(attribute='path', reverse=true) }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: ideos_cao_types_replaced
+
+- name: create the IDEOS-owned folder
+  ansible.builtin.file:
+    path: "{{ ideos_cao_destination }}"
+    state: directory
+    mode: '0755'
+  when: not ansible_check_mode or not ideos_cao_root_replaced.changed
+
+# In check mode a conflicting path still exists; replacement is already reported
+- name: create repository subdirectories
+  when: not ansible_check_mode or not (ideos_cao_root_replaced.changed or ideos_cao_types_replaced.changed)
+  ansible.builtin.file:
+    path: "{{ ideos_cao_destination }}/{{ item.path | relpath(ideos_cao_source) }}"
+    state: directory
+    mode: '0755'
+  loop: "{{ ideos_cao_source_tree.files | selectattr('isdir') | sort(attribute='path') }}"
+  loop_control:
+    label: "{{ item.path | relpath(ideos_cao_source) }}"
+
+- name: copy repository files without rewriting unchanged contents
+  when: not ansible_check_mode or not (ideos_cao_root_replaced.changed or ideos_cao_types_replaced.changed)
+  ansible.builtin.copy:
+    src: "{{ item.path }}"
+    dest: "{{ ideos_cao_destination }}/{{ item.path | relpath(ideos_cao_source) }}"
+    mode: preserve
+  loop: "{{ ideos_cao_source_tree.files | selectattr('isreg') | sort(attribute='path') }}"
+  loop_control:
+    label: "{{ item.path | relpath(ideos_cao_source) }}"
+
+- name: inventory installed files including hidden and nested entries
+  ansible.builtin.find:
+    paths: "{{ ideos_cao_destination }}"
+    recurse: true
+    hidden: true
+    file_type: any
+  register: ideos_cao_destination_tree
+  # Check mode does not actually create a missing destination
+  when: >-
+    not ansible_check_mode or
+    ((ideos_cao_root.stat.isdir | default(false)) and not ideos_cao_root_replaced.changed)
+
+- name: remove entries absent from the repository after copying
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  vars:
+    ideos_cao_expected: >-
+      {{ ideos_cao_source_tree.files | map(attribute='path') |
+         map('regex_replace', '^' ~ (ideos_cao_source | regex_escape), ideos_cao_destination) | list }}
+  loop: "{{ ideos_cao_destination_tree.files | default([]) | map(attribute='path') | difference(ideos_cao_expected) | sort(reverse=true) }}"
+
+- name: append the IDEOS folder without reordering existing extra directories
+  vars:
+    ideos_cao_current_dirs: "{{ ideos_cao_extra_dirs.stdout | from_json }}"
+    ideos_cao_updated_dirs: "{{ ideos_cao_current_dirs + [ideos_cao_destination] }}"
+  when:
+    - ideos_cao_available
+    - ideos_cao_destination not in ideos_cao_current_dirs
+  block:
+    - name: preview the CAO extra directory change
+      ansible.builtin.debug:
+        msg:
+          setting: "{{ ideos_cao_kind }}.extra_dirs"
+          before: "{{ ideos_cao_current_dirs }}"
+          after: "{{ ideos_cao_updated_dirs }}"
+      changed_when: true
+      when: ansible_check_mode
+
+    - name: save the changed CAO extra directory list
+      ansible.builtin.command:
+        argv: ["{{ ideos_cao_tool_bin.stdout }}/cao", config, set, "{{ ideos_cao_kind }}.extra_dirs", "{{ ideos_cao_updated_dirs | to_json }}"]
+        chdir: "{{ ansible_env.HOME }}"
+      when: not ansible_check_mode

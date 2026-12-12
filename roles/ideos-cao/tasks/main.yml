@@ -1,0 +1,48 @@
+---
+- name: require a safe target HOME before building paths
+  ansible.builtin.assert:
+    that:
+      - ansible_env.HOME is defined
+      - ansible_env.HOME is string
+      - ansible_env.HOME is match('^/')
+      - ansible_env.HOME != '/'
+    fail_msg: "ansible_env.HOME must be an absolute path other than / before managing IDEOS CAO folders"
+
+- name: manage IDEOS skills and profiles for CAO
+  vars:
+    ideos_cao_available: >-
+      {{ (ideos_cao_executable.stat.isreg | default(false)) and
+         (ideos_cao_executable.stat.executable | default(false)) }}
+  environment:
+    HOME: "{{ ansible_env.HOME }}"
+    CAO_HOME_DIR: "{{ ansible_env.CAO_HOME_DIR | default(ansible_env.HOME ~ '/.aws/cli-agent-orchestrator', true) }}"
+    PATH: "{{ ansible_env.HOME }}/.asdf/shims:{{ brew['prefix'] }}/bin:{{ ansible_env.PATH }}"
+  block:
+    - name: find the uv tool executable directory
+      ansible.builtin.command:
+        argv: ["{{ brew['prefix'] }}/bin/uv", tool, dir, --bin]
+        chdir: "{{ ansible_env.HOME }}"
+      register: ideos_cao_tool_bin
+      changed_when: false
+      check_mode: false
+
+    - name: check for the CAO executable
+      ansible.builtin.stat:
+        path: "{{ ideos_cao_tool_bin.stdout }}/cao"
+        follow: true
+        get_checksum: false
+      register: ideos_cao_executable
+
+    - name: require CAO before managing IDEOS folders
+      ansible.builtin.assert:
+        that: ansible_check_mode or ideos_cao_available
+        fail_msg: "CAO is not executable at {{ ideos_cao_tool_bin.stdout }}/cao; aws-cao should have installed it before ideos-cao runs"
+
+    - name: sync and register IDEOS folders
+      ansible.builtin.include_tasks: folder.yml
+      vars:
+        ideos_cao_source: "{{ role_path }}/files/{{ ideos_cao_kind }}"
+        ideos_cao_destination: "{{ ansible_env.HOME }}/.local/share/ideos/cao/{{ ideos_cao_kind }}"
+      loop: [skills, agents]
+      loop_control:
+        loop_var: ideos_cao_kind
