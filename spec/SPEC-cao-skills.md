@@ -1,6 +1,6 @@
 # Rebuild CAO agents on IDEOS-owned skills
 
-Status: Approved. Tasks 1 and 1a complete, not yet provisioned on any host. Task 2 next. Replaces `spec/SPEC-agent-skills-installation.md`, which task 1 deletes; it remains in git history.
+Status: Approved. Tasks 1 and 1a complete, not yet provisioned on any host. Task 2 next. Skills and profiles wait for the workflow definition under Next. Replaces `spec/SPEC-agent-skills-installation.md`, which task 1 deletes; it remains in git history.
 
 ## Objective
 
@@ -8,7 +8,7 @@ IDEOS currently installs Addy Osmani’s full skill set into both Claude Code an
 
 The replacement keeps the skills and profiles in IDEOS and delivers them through CAO, not through each provider’s plugin system. The git commit is the version. Bootstrap copies files with no network fetch and no paired probe, and profiles do not need a revision gate.
 
-The work starts by taking IDEOS back to a stock CAO install, with no Addy skills and no IDEOS profiles. The skills and profiles are then rebuilt one at a time from that baseline.
+The work starts by taking IDEOS back to a stock CAO install, with no Addy skills and no IDEOS profiles. IDEOS then gets a delivery mechanism for its own skills and profiles. Which skills and profiles to build is decided after the CAO workflow is defined (see Next).
 
 ## Removing what IDEOS has installed
 
@@ -36,7 +36,7 @@ Checked against the installed `cli-agent-orchestrator` 2.5.5:
 - **Paths.** Folders follow the target account’s overrides, with their usual defaults: `CAO_HOME_DIR`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `XDG_STATE_HOME` (default `~/.local/state`). IDEOS skills and profiles live at the fixed path `~/.local/share/ideos/cao/skills/` and `~/.local/share/ideos/cao/agents/`, because skill bodies refer to their own files by that path (see task 2). Both are registered in the matching `extra_dirs` setting as expanded absolute paths, and any entries already there are kept
 - **Naming.** Skills are named `ideos-<name>` and profiles `ideos_<name>`, following each convention: Agent Skills names allow only lowercase letters, digits and hyphens, and CAO’s built-in profiles use underscores. Nothing overrides CAO’s built-ins or clashes with its `cao-*` skills. CAO’s stock profiles stay available alongside IDEOS’s for comparison, and a missing IDEOS folder makes a launch fail instead of quietly falling back to a CAO built-in
 - **Migration markers.** A finished migration writes `$XDG_STATE_HOME/ideos/migrations/<id>.done`. Markers are state, so they go under `XDG_STATE_HOME`. Plain marker files are used instead of Ansible local facts because they need no fact-gathering configuration
-- **Codex sandbox.** The developer keeps a named Codex profile file, which IDEOS installs as `ideos-cao-writable.config.toml` in `CODEX_HOME` in task 5. Its IDEOS-specific name lets the role manage that one file in a shared folder safely. Codex writes its own state into the active profile file, including the `[hooks.state]` trust hashes, so IDEOS manages only the `sandbox_mode` and `approval_policy` keys in it and never replaces the whole file. Task 1 leaves the existing `cao-writable.config.toml` in place, and a migration in task 5 removes it once the new file is installed
+- **Codex sandbox.** A Codex profile only gets a sandbox through `codexProfile`, so any IDEOS profile that runs Codex with write access names a Codex profile file. Codex writes its own state into the active profile file, including the `[hooks.state]` trust hashes, so IDEOS manages only the `sandbox_mode` and `approval_policy` keys in it and never replaces the whole file (task 1a). Until IDEOS adds its own Codex profile, the existing `cao-writable.config.toml` stays. When an IDEOS profile replaces it, for example with an IDEOS-named `ideos-cao-writable.config.toml`, a migration first confirms the replacement exists with the expected settings and only then deletes `cao-writable.config.toml`
 - **Vendoring.** Adapted upstream skills keep Addy’s MIT notice in a `NOTICE` file in the skill folder and record the full upstream commit SHA they were taken from. Upstream changes are reviewed by hand
 - **Scope.** The skills are for CAO agents. Interactive Claude Code sessions on human workstations lose the `agent-skills:*` skills and `/agent-skills:*` commands when task 1 lands. Exposing IDEOS skills to interactive sessions is out of scope here
 - **Herdr.** The stock install keeps `terminal.backend = herdr`. Herdr handles terminal transport for Moshi access to SAM, not agent behaviour
@@ -123,8 +123,9 @@ A check-mode bootstrap showed that `roles/aws-cao`’s “install Codex profile 
   - a second run reports no changes
 - The real `~/.codex/cao-writable.config.toml` is not modified during development
 
-### 2. IDEOS-owned folders and the first skill
+### 2. IDEOS-owned folders for skills and profiles
 
+- Before starting, read the real account’s current `skills.extra_dirs` and `agents.extra_dirs` with `cao config get` (read-only) and include those shapes as test cases
 - Add an `ideos-cao` role after `aws-cao` in `hosts.yml`. It makes `~/.local/share/ideos/cao/skills/` and `~/.local/share/ideos/cao/agents/` match `roles/ideos-cao/files/skills/` and `files/agents/`. Copy the repo files, then remove any file or folder in the destination that is not in the repo, including hidden and nested ones. Unchanged files are not rewritten. An empty source folder leaves an empty destination
 - For each of `skills.extra_dirs` and `agents.extra_dirs`:
   - read the current list with `cao config get`, keeping its order
@@ -132,9 +133,9 @@ A check-mode bootstrap showed that `roles/aws-cao`’s “install Codex profile 
   - call `cao config set` only when the list changed
 
   Test this against a settings file that uses CAO’s older flat keys (`extra_skill_dirs`, `extra_agent_dirs`) as well as the current ones
-- Ship `ideos-worker-report` as the first skill: the report a developer sends with `send_message` (files changed, checks run with results, blockers, changes left uncommitted). Build on CAO’s `cao-worker-protocols` instead of restating it
+- Ship no real skills or profiles yet. `files/skills/` and `files/agents/` start empty
 - A skill that needs its other files refers to them by installed path, for example `~/.local/share/ideos/cao/skills/<name>/checklist.md`, because `load_skill` returns only the body
-- Add a unit test. For every skill folder it checks that:
+- Add a unit test that every skill folder in the repo must pass. It passes with no skills, and is exercised against test skills, including invalid ones. For every skill folder it checks that:
   - CAO’s `validate_skill_folder` accepts it
   - `agent_skills_limit_violations` reports nothing: name pattern, a name of at most 64 characters, a description of at most 1024 characters and a body of at most 500 lines
   - it contains no symlinks
@@ -142,49 +143,39 @@ A check-mode bootstrap showed that `roles/aws-cao`’s “install Codex profile 
 
 **Acceptance criteria**
 
-- `cao skills list` shows `ideos-worker-report`
-- In a Claude session and in a Codex session started through CAO, `load_skill ideos-worker-report` returns the body. Use a built-in profile that has the whole CAO MCP server, after confirming that no file on disk overrides it, and name the profiles in the report
+- In a temporary CAO home, with a test skill and a test profile placed in the role’s source folders:
+  - `cao skills list` shows the test skill, and CAO’s own skill lookup returns its body
+  - the profile-text check confirms CAO loads the test profile from `~/.local/share/ideos/cao/agents/`
 - Deleting a skill from the repo and rerunning removes it from `cao skills list`. A file added by hand to either folder, at any depth, is also removed
 - Both `extra_dirs` settings keep the entries they had before the run
 - Running again, the `ideos-cao` role reports no changes
+- The real account’s `extra_dirs` and CAO settings are not modified during development
 
-### 3. Vendor and adapt the engineering skills
+When the first real skill lands, its task also checks that `load_skill` returns its body in a Claude session and in a Codex session started through CAO.
 
-- Add `ideos-incremental-implementation`, `ideos-test-driven-development` and `ideos-code-review-and-quality`, adapted from the upstream skills. Include only the checklists each skill references. Refer to them by installed path
-- Remove steps that assume a single agent does every phase, such as committing, opening a PR or self-review, where those steps belong to another CAO role
+## Next: define the CAO workflow
 
-**Acceptance criteria**
+Skills and profiles are not specified until the workflow they serve is written down. Earlier drafts of this spec planned them by porting the old `code_supervisor` loop into skills. Those tasks are in git history at `40e4a36`.
 
-- Each skill passes the unit test and includes `NOTICE` and the full upstream commit SHA
-- No skill tells the agent to commit
+The workflow definition uses two sources of evidence:
 
-### 4. Supervisor and reviewer skills
+- **CAO’s built-in profiles and skills.** `code_supervisor`, `developer` and `reviewer` already cover the developer → reviewer → fix loop, task files given to workers by absolute path, and CAO memory. `cao-supervisor-protocols` and `cao-worker-protocols` cover assign, handoff and replies
+- **The run that produced tasks 1 and 1a.** That run needed stages neither the old profiles nor the built-ins cover:
+  - design with the user, ending in a spec in the repo
+  - read-only spec review rounds before implementation
+  - a check-mode diff against the real host, before specifying a role change and again after implementation
+  - task status tracked in the spec
+  - the user commits and provisions, host by host
+  - handling workers that stop at a prompt or go idle without reporting
 
-- `ideos-supervisor-dispatch` covers the current `code_supervisor` loop: plan and task selection, `assign` with one writer at a time, waiting for a real report, `delete_terminal`, `handoff` to review, the fix loop, completion only after explicit approval, and stopping when a worker or review goes silent. Build on `cao-supervisor-protocols`
-- `ideos-reviewer-verdict` covers review against acceptance criteria, reading untracked files, using the developer’s reported checks, and ending with `APPROVED` or `CHANGES REQUESTED`
+For each stage, the definition states who does it, what it produces, what must be true before the next stage, and which steps belong to the user. Open questions:
 
-**Acceptance criteria**
+- Is spec review a standard stage?
+- Who commits?
+- Do tasks live in the spec or in separate task files?
+- Which provider does each role use?
 
-- Both skills pass the unit test
-- The report includes a table that maps every rule in the old profile bodies at commit `bdb2f4f` to where it now lives. A rule lives in one skill, or in a profile if it is about loading skills, or is marked as dropped because it concerned `status.json`. Rules that appeared in more than one old profile are listed once
-
-### 5. The IDEOS profiles
-
-- Add `ideos_supervisor`, `ideos_developer` and `ideos_reviewer` to `roles/ideos-cao/files/agents/`. Each sets its provider, tools and permission mode, limits its skills with `skills:` and tells the agent which skills to load. None of them checks a revision
-- The supervisor delegates to `ideos_developer` and `ideos_reviewer` by name
-- Every profile lists the CAO MCP server in `mcpServers` and allows the whole server, `@cao-mcp-server`, so `load_skill` works. This also gives the developer and reviewer CAO’s other tools. Their instructions limit them to `load_skill` and `send_message`
-- `ideos-cao` manages the `sandbox_mode = "workspace-write"` and `approval_policy = "never"` keys in `CODEX_HOME/ideos-cao-writable.config.toml` the same way as task 1a, creating the file if it is missing and leaving Codex’s saved state alone. `ideos_developer` names it with `codexProfile` and does not allow `"*"`
-- Delete `roles/aws-cao/files/codex/` and its copy task. Add migration `<date>-cao-writable`. It first checks that `ideos-cao-writable.config.toml` exists in `CODEX_HOME` with the expected settings, and fails if not. Only then does it delete `cao-writable.config.toml`
-
-**Acceptance criteria**
-
-- `cao profile list` shows the three `ideos_*` profiles alongside CAO’s built-ins. The profile-text check confirms each `ideos_*` profile CAO would load matches its file in `roles/ideos-cao/files/agents/`
-- Each profile’s skill list shows only its scoped skills, and each profile can call `load_skill`
-- `ideos_developer` starts Codex with the `ideos-cao-writable` profile and without `--yolo`
-- After a Codex session has saved hook trust into `ideos-cao-writable.config.toml`, a rerun keeps it
-- An `ideos_supervisor` session completes one small task from start to finish: developer report, review verdict, changes left uncommitted
-- After the new migration, `cao-writable.config.toml` is gone and its marker exists
-- If `ideos-cao-writable.config.toml` is missing, the migration fails, `cao-writable.config.toml` is kept and no marker is written
+Skills and profiles are then derived from the gaps the built-ins leave.
 
 ## Commands
 
