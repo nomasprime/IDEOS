@@ -1,0 +1,40 @@
+---
+- name: check migration marker
+  ansible.builtin.stat:
+    path: "{{ ideos_migration_marker }}"
+    get_checksum: false
+  register: ideos_migration_status
+
+- name: list pending migration
+  ansible.builtin.debug:
+    msg: "Pending migration: {{ ideos_migration_file | basename | splitext | first }} (requires a full run without --check, --tags, --skip-tags or --start-at-task)"
+  when:
+    - not ideos_migration_status.stat.exists
+    - not ideos_migrations_full_run | bool
+
+- name: apply pending migration
+  when:
+    - not ideos_migration_status.stat.exists
+    - ideos_migrations_full_run | bool
+  environment:
+    HOME: "{{ ansible_env.HOME }}"
+    PATH: "{{ ansible_env.HOME }}/.local/bin:{{ ansible_env.HOME }}/.asdf/shims:{{ brew['prefix'] }}/bin:{{ ansible_env.PATH }}"
+    CAO_HOME_DIR: "{{ ansible_env.CAO_HOME_DIR | default(ansible_env.HOME ~ '/.aws/cli-agent-orchestrator', true) }}"
+    CODEX_HOME: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
+    CLAUDE_CONFIG_DIR: "{{ ansible_env.CLAUDE_CONFIG_DIR | default(ansible_env.HOME ~ '/.claude', true) }}"
+    XDG_STATE_HOME: "{{ ideos_migration_state_home }}"
+  block:
+    - name: include migration
+      ansible.builtin.include_tasks: "{{ ideos_migration_file }}"
+
+    - name: create migration marker directory
+      ansible.builtin.file:
+        path: "{{ ideos_migration_marker | dirname }}"
+        state: directory
+        mode: "0700"
+
+    - name: record successful migration
+      ansible.builtin.copy:
+        content: "completed\n"
+        dest: "{{ ideos_migration_marker }}"
+        mode: "0600"

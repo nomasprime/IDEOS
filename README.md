@@ -11,9 +11,13 @@ Ansible configuration for IDEOS workstations.
 
 Both groups are children of `ideos` in `etc/hosts`.
 
-Both groups install Claude Code and the Codex CLI. Bootstrap fetches Addy
-Osmani’s latest skills and verifies that both providers load the same revision
-before CAO delegates work. [Installation and recovery guide](spec/SPEC-agent-skills-installation.md)
+Both groups install Claude Code, the Codex CLI and stock CAO with the herdr
+terminal backend. After the shared roles, full bootstrap runs apply pending
+migrations in ID order, recording success under
+`$XDG_STATE_HOME/ideos/migrations/` (default `~/.local/state/ideos/migrations/`).
+Check mode and runs limited by tags or `--start-at-task` list pending migrations
+without applying them. Failed migrations retry on the next full run.
+[CAO skills and migration plan](spec/SPEC-cao-skills.md)
 
 ## Local Setup
 

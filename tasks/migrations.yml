@@ -1,0 +1,16 @@
+---
+- name: run migrations in ID order
+  ansible.builtin.include_tasks:
+    file: "{{ ideos_migrations_repo }}/tasks/migration.yml"
+    apply:
+      tags: always
+  vars:
+    ideos_migrations_repo: "{{ ansible_search_path[0] | dirname }}"
+    ideos_migration_state_home: "{{ ansible_env.XDG_STATE_HOME | default(ansible_env.HOME ~ '/.local/state', true) }}"
+    ideos_migration_marker: "{{ ideos_migration_state_home }}/ideos/migrations/{{ ideos_migration_file | basename | splitext | first }}.done"
+    ideos_migrations_full_run: "{{ not ansible_check_mode and ansible_run_tags | difference(['all']) | length == 0 and ansible_skip_tags | length == 0 and not (query('ideos_start_at_task') | first) }}"
+  loop: "{{ query('ansible.builtin.fileglob', ideos_migrations_repo ~ '/migrations/*.yml') | sort }}"
+  loop_control:
+    loop_var: ideos_migration_file
+    label: "{{ ideos_migration_file | basename | splitext | first }}"
+  tags: always

@@ -1,0 +1,15 @@
+---
+- name: find the installed CAO tool environment
+  ansible.builtin.command:
+    argv: ["{{ brew['prefix'] }}/bin/uv", tool, dir]
+    chdir: "{{ ansible_env.HOME }}"
+  register: ideos_migration_uv_tools
+  changed_when: false
+
+- name: remove Addy skills and restore stock CAO profiles
+  ansible.builtin.script:
+    cmd: "{{ (ideos_migration_file | dirname ~ '/files/remove_addy_skills.py') | quote }}"
+    executable: "{{ ideos_migration_uv_tools.stdout }}/cli-agent-orchestrator/bin/python"
+    chdir: /
+  register: ideos_migration_removal
+  changed_when: ideos_migration_removal.rc == 0 and (ideos_migration_removal.stdout | from_json).changed
