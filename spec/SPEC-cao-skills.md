@@ -1,6 +1,6 @@
 # Rebuild CAO agents on IDEOS-owned skills
 
-Status: Approved. Task 1 complete, not yet provisioned on any host. Task 2 next. Replaces `spec/SPEC-agent-skills-installation.md`, which task 1 deletes; it remains in git history.
+Status: Approved. Tasks 1 and 1a complete, not yet provisioned on any host. Task 2 next. Replaces `spec/SPEC-agent-skills-installation.md`, which task 1 deletes; it remains in git history.
 
 ## Objective
 
@@ -36,7 +36,7 @@ Checked against the installed `cli-agent-orchestrator` 2.5.5:
 - **Paths.** Folders follow the target account’s overrides, with their usual defaults: `CAO_HOME_DIR`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `XDG_STATE_HOME` (default `~/.local/state`). IDEOS skills and profiles live at the fixed path `~/.local/share/ideos/cao/skills/` and `~/.local/share/ideos/cao/agents/`, because skill bodies refer to their own files by that path (see task 2). Both are registered in the matching `extra_dirs` setting as expanded absolute paths, and any entries already there are kept
 - **Naming.** Skills are named `ideos-<name>` and profiles `ideos_<name>`, following each convention: Agent Skills names allow only lowercase letters, digits and hyphens, and CAO’s built-in profiles use underscores. Nothing overrides CAO’s built-ins or clashes with its `cao-*` skills. CAO’s stock profiles stay available alongside IDEOS’s for comparison, and a missing IDEOS folder makes a launch fail instead of quietly falling back to a CAO built-in
 - **Migration markers.** A finished migration writes `$XDG_STATE_HOME/ideos/migrations/<id>.done`. Markers are state, so they go under `XDG_STATE_HOME`. Plain marker files are used instead of Ansible local facts because they need no fact-gathering configuration
-- **Codex sandbox.** The developer keeps a named Codex profile file, which IDEOS installs as `ideos-cao-writable.config.toml` in `CODEX_HOME` in task 5. Its IDEOS-specific name lets the role manage that one file in a shared folder safely. Task 1 leaves the existing `cao-writable.config.toml` in place, and a migration in task 5 removes it once the new file is installed
+- **Codex sandbox.** The developer keeps a named Codex profile file, which IDEOS installs as `ideos-cao-writable.config.toml` in `CODEX_HOME` in task 5. Its IDEOS-specific name lets the role manage that one file in a shared folder safely. Codex writes its own state into the active profile file, including the `[hooks.state]` trust hashes, so IDEOS manages only the `sandbox_mode` and `approval_policy` keys in it and never replaces the whole file. Task 1 leaves the existing `cao-writable.config.toml` in place, and a migration in task 5 removes it once the new file is installed
 - **Vendoring.** Adapted upstream skills keep Addy’s MIT notice in a `NOTICE` file in the skill folder and record the full upstream commit SHA they were taken from. Upstream changes are reviewed by hand
 - **Scope.** The skills are for CAO agents. Interactive Claude Code sessions on human workstations lose the `agent-skills:*` skills and `/agent-skills:*` commands when task 1 lands. Exposing IDEOS skills to interactive sessions is out of scope here
 - **Herdr.** The stock install keeps `terminal.backend = herdr`. Herdr handles terminal transport for Moshi access to SAM, not agent behaviour
@@ -105,6 +105,24 @@ Use a temporary account or temporary `HOME` with stub `claude` and `codex` comma
 - `terminal.backend` is `herdr` when herdr is installed
 - `grep -ri "addy\|agent-skills" --exclude-dir=.git .` matches only the migration, its tests, this spec and the README
 
+### 1a. Keep Codex’s saved state in the CAO sandbox profile
+
+A check-mode bootstrap showed that `roles/aws-cao`’s “install Codex profile for CAO” task replaces `$CODEX_HOME/cao-writable.config.toml` with the two-line repo file. Codex saves state into that file, including the `[hooks.state]` trust hashes, so every bootstrap removes hook trust, and the next Codex worker stops at the hook-trust prompt.
+
+- Manage only the top-level `sandbox_mode = "workspace-write"` and `approval_policy = "never"` keys in that file. Create the file with those two keys if it is missing. Leave every other line and table unchanged
+- Each key must stay above the file’s first table header so TOML reads it as top-level
+- Delete `roles/aws-cao/files/codex/` if nothing uses it any more
+
+**Acceptance criteria**
+
+- Syntax check passes
+- Tests on a temporary `CODEX_HOME` cover these cases:
+  - a missing file is created with exactly the two keys
+  - a file containing Codex state (`[tui…]` and `[hooks.state…]` tables) keeps that state byte for byte, apart from the managed keys
+  - a key with a different value, or a key missing, is corrected above the first table
+  - a second run reports no changes
+- The real `~/.codex/cao-writable.config.toml` is not modified during development
+
 ### 2. IDEOS-owned folders and the first skill
 
 - Add an `ideos-cao` role after `aws-cao` in `hosts.yml`. It makes `~/.local/share/ideos/cao/skills/` and `~/.local/share/ideos/cao/agents/` match `roles/ideos-cao/files/skills/` and `files/agents/`. Copy the repo files, then remove any file or folder in the destination that is not in the repo, including hidden and nested ones. Unchanged files are not rewritten. An empty source folder leaves an empty destination
@@ -155,7 +173,7 @@ Use a temporary account or temporary `HOME` with stub `claude` and `codex` comma
 - Add `ideos_supervisor`, `ideos_developer` and `ideos_reviewer` to `roles/ideos-cao/files/agents/`. Each sets its provider, tools and permission mode, limits its skills with `skills:` and tells the agent which skills to load. None of them checks a revision
 - The supervisor delegates to `ideos_developer` and `ideos_reviewer` by name
 - Every profile lists the CAO MCP server in `mcpServers` and allows the whole server, `@cao-mcp-server`, so `load_skill` works. This also gives the developer and reviewer CAO’s other tools. Their instructions limit them to `load_skill` and `send_message`
-- `ideos-cao` installs `ideos-cao-writable.config.toml` (`sandbox_mode = "workspace-write"`, `approval_policy = "never"`) into `CODEX_HOME`. `ideos_developer` names it with `codexProfile` and does not allow `"*"`
+- `ideos-cao` manages the `sandbox_mode = "workspace-write"` and `approval_policy = "never"` keys in `CODEX_HOME/ideos-cao-writable.config.toml` the same way as task 1a, creating the file if it is missing and leaving Codex’s saved state alone. `ideos_developer` names it with `codexProfile` and does not allow `"*"`
 - Delete `roles/aws-cao/files/codex/` and its copy task. Add migration `<date>-cao-writable`. It first checks that `ideos-cao-writable.config.toml` exists in `CODEX_HOME` with the expected settings, and fails if not. Only then does it delete `cao-writable.config.toml`
 
 **Acceptance criteria**
@@ -163,6 +181,7 @@ Use a temporary account or temporary `HOME` with stub `claude` and `codex` comma
 - `cao profile list` shows the three `ideos_*` profiles alongside CAO’s built-ins. The profile-text check confirms each `ideos_*` profile CAO would load matches its file in `roles/ideos-cao/files/agents/`
 - Each profile’s skill list shows only its scoped skills, and each profile can call `load_skill`
 - `ideos_developer` starts Codex with the `ideos-cao-writable` profile and without `--yolo`
+- After a Codex session has saved hook trust into `ideos-cao-writable.config.toml`, a rerun keeps it
 - An `ideos_supervisor` session completes one small task from start to finish: developer report, review verdict, changes left uncommitted
 - After the new migration, `cao-writable.config.toml` is gone and its marker exists
 - If `ideos-cao-writable.config.toml` is missing, the migration fails, `cao-writable.config.toml` is kept and no marker is written
