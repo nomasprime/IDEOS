@@ -425,11 +425,14 @@ print('All three loaded profile texts match packaged built-ins')
 
     def test_stock_role_selects_herdr_and_keeps_codex_profile(self):
         self.stub("herdr", "")
-        self.stub("uv", """import sys
+        self.stub("uv", """import os, sys
 if sys.argv[1:] == ['tool', 'install', 'cli-agent-orchestrator']:
     print('`cli-agent-orchestrator` is already installed', file=sys.stderr)
 elif sys.argv[1:] == ['tool', 'dir', '--bin']:
     print(%r)
+elif sys.argv[1:7] == ['run', '--no-project', '--python', '>=3.11', 'python', '-c']:
+    assert len(sys.argv) == 8
+    os.execv(sys.executable, [sys.executable, *sys.argv[6:]])
 else:
     raise AssertionError(sys.argv)
 """ % str(self.bin))
@@ -438,9 +441,6 @@ else:
         cao.chmod(0o755)
         role = REPO / "roles/aws-cao"
         tasks = yaml.safe_load((role / "tasks/main.yml").read_text())
-        for task in tasks:
-            if "ansible.builtin.copy" in task:
-                task["ansible.builtin.copy"]["src"] = str(role / "files" / task["ansible.builtin.copy"]["src"]) + "/"
         settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
         self.put(settings, {"terminal": {"backend": "tmux"}, "keep": "this"})
         self.run_runner(tasks=tasks)
@@ -448,7 +448,7 @@ else:
         self.assertEqual(data["terminal"]["backend"], "herdr")
         self.assertEqual(data["keep"], "this")
         self.assertEqual((Path(self.facts["CODEX_HOME"]) / "cao-writable.config.toml").read_bytes(),
-                         (role / "files/codex/cao-writable.config.toml").read_bytes())
+                         b'sandbox_mode = "workspace-write"\napproval_policy = "never"\n')
         self.verify_stock()
         before = settings.stat().st_mtime_ns
         self.assertRegex(self.run_runner(tasks=tasks), r"changed=0\s")
