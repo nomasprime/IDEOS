@@ -21,6 +21,7 @@ from migrations.files import remove_addy_skills
 
 REPO = Path(__file__).resolve().parents[2]
 MIGRATION = "2026-12-12-addy-skills"
+HERDR_MIGRATION = "2026-12-18-herdr-app"
 SCRIPT = REPO / "migrations/files/remove_addy_skills.py"
 ANSIBLE = Path(sys.executable).parent / "ansible-playbook"
 
@@ -49,7 +50,15 @@ class MigrationTest(unittest.TestCase):
                         ANSIBLE_HOME=str(self.root / "ansible"),
                         ANSIBLE_LOCAL_TEMP=str(self.root / "local"),
                         ANSIBLE_REMOTE_TEMP=str(self.root / "remote"))
-        self.runner = REPO / "tasks/migrations.yml"
+        # Isolate historical migrations from later migrations' role prerequisites.
+        # The stock-profile suite uses this same runner with its own migration set.
+        self.migration_repo = self.root / "migration repo"
+        shutil.copytree(REPO / "tasks", self.migration_repo / "tasks")
+        shutil.copytree(REPO / "migrations/files", self.migration_repo / "migrations/files")
+        for name in (MIGRATION, HERDR_MIGRATION):
+            shutil.copyfile(REPO / "migrations" / (name + ".yml"),
+                            self.migration_repo / "migrations" / (name + ".yml"))
+        self.runner = self.migration_repo / "tasks/migrations.yml"
         shutil.copytree(REPO / "lookup_plugins", self.root / "lookup_plugins")
         self.config = self.root / "ansible.cfg"
         self.config.write_text("[defaults]\nretry_files_enabled = False\n")
@@ -64,7 +73,7 @@ class MigrationTest(unittest.TestCase):
         path.write_text(f"#!{sys.executable}\n" + body)
         path.chmod(0o755)
 
-    def run_runner(self, *flags, success=True, tasks=None):
+    def run_runner(self, *flags, success=True, tasks=None, groups=()):
         post_tasks = copy.deepcopy(yaml.safe_load((REPO / "hosts.yml").read_text())[0]["post_tasks"])
         post_tasks[0]["ansible.builtin.include_tasks"]["file"] = str(self.runner)
         play = [{"hosts": "fixture", "gather_facts": False,
@@ -74,7 +83,9 @@ class MigrationTest(unittest.TestCase):
                  "post_tasks": tasks or post_tasks}]
         playbook = self.root / "play.yml"
         playbook.write_text(yaml.safe_dump(play))
-        result = subprocess.run([str(ANSIBLE), "-i", "fixture,", "-c", "local", str(playbook), *flags],
+        inventory = self.root / "inventory"
+        inventory.write_text("fixture\n" + "".join(f"[{group}]\nfixture\n" for group in groups))
+        result = subprocess.run([str(ANSIBLE), "-i", str(inventory), "-c", "local", str(playbook), *flags],
                                 cwd=self.root, env=self.env, text=True, capture_output=True, timeout=90)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode == 0, success, output)
@@ -423,29 +434,37 @@ print('All three loaded profile texts match packaged built-ins')
         self.assertEqual(json.loads(config.read_text()), data)
         self.assertFalse(self.marker.exists())
 
-    def test_stock_role_selects_herdr_and_keeps_codex_profile(self):
-        self.stub("herdr", "")
+    def stock_role_tasks(self, binary="hc"):
+        if binary:
+            self.stub(binary, "")
         self.stub("uv", """import os, sys
 if sys.argv[1:] == ['tool', 'install', 'cli-agent-orchestrator']:
     print('`cli-agent-orchestrator` is already installed', file=sys.stderr)
 elif sys.argv[1:] == ['tool', 'dir', '--bin']:
+    print(%r)
+elif sys.argv[1:] == ['tool', 'dir']:
     print(%r)
 elif sys.argv[1:7] == ['run', '--no-project', '--python', '>=3.11', 'python', '-c']:
     assert len(sys.argv) == 8
     os.execv(sys.executable, [sys.executable, *sys.argv[6:]])
 else:
     raise AssertionError(sys.argv)
-""" % str(self.bin))
+""" % (str(self.bin), str(self.cao_python.parent.parent.parent)))
         cao = self.bin / "cao"
         cao.write_text(f"#!{self.cao_python}\nfrom cli_agent_orchestrator.cli.main import cli\ncli()\n")
         cao.chmod(0o755)
         role = REPO / "roles/aws-cao"
-        tasks = yaml.safe_load((role / "tasks/main.yml").read_text())
+        return yaml.safe_load((role / "tasks/main.yml").read_text())
+
+    def test_stock_role_selects_herdr_app_and_keeps_codex_profile(self):
+        tasks = self.stock_role_tasks()
         settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
-        self.put(settings, {"terminal": {"backend": "tmux"}, "keep": "this"})
+        # Existing IDEOS hosts must move off the retired TUI backend
+        self.put(settings, {"terminal": {"backend": "herdr"}, "keep": "this"})
         self.run_runner(tasks=tasks)
         data = json.loads(settings.read_text())
-        self.assertEqual(data["terminal"]["backend"], "herdr")
+        self.assertEqual(data["terminal"]["backend"], "herdr-app")
+        self.assertNotIn("herdr_app_session", data["terminal"])
         self.assertEqual(data["keep"], "this")
         self.assertEqual((Path(self.facts["CODEX_HOME"]) / "cao-writable.config.toml").read_bytes(),
                          b'sandbox_mode = "workspace-write"\napproval_policy = "never"\n')
@@ -453,6 +472,235 @@ else:
         before = settings.stat().st_mtime_ns
         self.assertRegex(self.run_runner(tasks=tasks), r"changed=0\s")
         self.assertEqual(settings.stat().st_mtime_ns, before)
+
+    def test_stock_role_accepts_herdr_core_without_hc(self):
+        tasks = self.stock_role_tasks(binary="herdr-core")
+        settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
+        self.put(settings, {"terminal": {"backend": "tmux"}})
+        self.run_runner(tasks=tasks)
+        self.assertEqual(json.loads(settings.read_text())["terminal"], {"backend": "herdr-app"})
+
+    def test_stock_role_creates_settings_with_default_session(self):
+        tasks = self.stock_role_tasks()
+        settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
+        self.run_runner(tasks=tasks)
+        self.assertEqual(json.loads(settings.read_text())["terminal"], {"backend": "herdr-app"})
+
+    def test_stock_role_does_not_select_backend_with_only_retired_tui(self):
+        tasks = self.stock_role_tasks(binary="herdr")
+        settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
+        self.put(settings, {"terminal": {"backend": "tmux"}})
+        before = settings.read_bytes()
+        self.run_runner(tasks=tasks)
+        self.assertEqual(settings.read_bytes(), before)
+
+    def test_stock_role_rejects_invalid_settings_before_rewriting(self):
+        tasks = self.stock_role_tasks()
+        settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
+        self.put(settings, "{invalid JSON")
+        self.run_runner(tasks=tasks, success=False)
+        self.assertEqual(settings.read_text(), "{invalid JSON")
+
+    def stub_brew(self, formulae):
+        # All Homebrew operations stay inside this fixture, including failures
+        self.stock_role_tasks(binary=None)
+        self.put(Path(self.facts["CAO_HOME_DIR"]) / "settings.json",
+                 {"terminal": {"backend": "herdr-app"}})
+        self.processes = self.root / "processes.json"
+        self.pgrep_calls = self.root / "pgrep-calls.jsonl"
+        self.pgrep_failure = self.root / "pgrep-failure"
+        self.put(self.processes, [])
+        # Model pgrep's POSIX regex semantics against fixture data, never live
+        # processes; this also checks the role's actual patterns and flags
+        self.stub("pgrep", f"""import json, os, subprocess, sys
+from pathlib import Path
+assert os.getcwd() == {str(self.home)!r}
+args = sys.argv[1:]
+assert len(args) == 2 and args[0] in ['-x', '-f'], args
+with Path({str(self.pgrep_calls)!r}).open('a') as log:
+    log.write(json.dumps(args) + '\\n')
+if Path({str(self.pgrep_failure)!r}).exists():
+    print('Simulated process lookup failure', file=sys.stderr)
+    sys.exit(2)
+found = False
+for process in json.loads(Path({str(self.processes)!r}).read_text()):
+    value = process['name'] if args[0] == '-x' else process['command']
+    flags = ['-x'] if args[0] == '-x' else []
+    result = subprocess.run(['/usr/bin/grep', '-E', '-q', *flags, '--', args[1]],
+                            input=value + '\\n', text=True)
+    assert result.returncode in [0, 1]
+    if result.returncode == 0:
+        print(12345)
+        found = True
+sys.exit(0 if found else 1)
+""")
+        cao = self.bin / "cao"
+        cao.write_text(f"#!{self.cao_python}\nimport os, sys\n"
+                       "from cli_agent_orchestrator.cli.main import cli\n"
+                       "if sys.argv[1:] == ['config', 'get', 'terminal.backend']:\n"
+                       f"    assert os.getcwd() == {str(self.home)!r}\n"
+                       "cli()\n")
+        self.brew_state = self.root / "formulae.json"
+        self.brew_calls = self.root / "brew-calls.jsonl"
+        self.brew_failure = self.root / "brew-failure"
+        self.put(self.brew_state, formulae)
+        self.stub("brew", f"""import json, os, sys
+from pathlib import Path
+assert os.getcwd() == {str(self.home)!r}
+state = Path({str(self.brew_state)!r})
+failure = Path({str(self.brew_failure)!r})
+args = sys.argv[1:]
+with Path({str(self.brew_calls)!r}).open('a') as log:
+    log.write(json.dumps(args) + '\\n')
+if failure.exists() and failure.read_text() == args[0]:
+    sys.exit('Simulated Homebrew failure')
+formulae = json.loads(state.read_text())
+if args == ['list', '--formula']:
+    print('\\n'.join(formulae))
+elif args == ['uninstall', '--formula', 'herdr']:
+    formulae.remove('herdr')
+    state.write_text(json.dumps(formulae))
+else:
+    raise AssertionError(args)
+""")
+        return self.marker.parent / (HERDR_MIGRATION + ".done")
+
+    def test_herdr_migration_removes_only_tui_and_repeats_after_partial_run(self):
+        marker = self.stub_brew(["herdr", "herdr-core", "tmux"])
+        self.run_runner(groups=("ideos",))
+        self.assertTrue(marker.exists())
+        self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr-core", "tmux"])
+        calls = self.brew_calls.read_text()
+        self.assertIn('["uninstall", "--formula", "herdr"]', calls)
+        self.assertRegex(self.run_runner(groups=("ideos",)), r"changed=0\s")
+        self.assertEqual(self.brew_calls.read_text(), calls)
+        # Removal succeeded but marker creation was interrupted: repeat safely
+        marker.unlink()
+        self.run_runner(groups=("ideos",))
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.brew_calls.read_text(), calls + '["list", "--formula"]\n')
+
+    def test_herdr_migration_succeeds_when_formula_is_absent(self):
+        marker = self.stub_brew([])
+        (self.bin / "cao").unlink()
+        self.pgrep_failure.touch()
+        self.run_runner(groups=("ideos",))
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.brew_calls.read_text(), '["list", "--formula"]\n')
+        self.assertFalse(self.pgrep_calls.exists())
+
+    def test_herdr_migration_requires_backend_switch_when_core_is_missing(self):
+        marker = self.stub_brew(["herdr", "herdr-core"])
+        tasks = self.stock_role_tasks(binary="herdr")
+        settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
+        self.put(settings, {"terminal": {"backend": "herdr"}})
+        # The stock role skips its switch without hc/herdr-core on PATH; the
+        # migration must retain the old formula rather than orphan that backend
+        tasks.append({"ansible.builtin.include_tasks": str(self.runner)})
+        output = self.run_runner(tasks=tasks, groups=("ideos",), success=False)
+        self.assertIn("CAO has not left the herdr backend", output)
+        self.assertFalse(marker.exists())
+        self.assertEqual(json.loads(settings.read_text())["terminal"]["backend"], "herdr")
+        self.assertEqual(self.brew_calls.read_text(), '["list", "--formula"]\n')
+        self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr", "herdr-core"])
+        self.stub("hc", "")
+        self.run_runner(tasks=tasks, groups=("ideos",))
+        self.assertTrue(marker.exists())
+        self.assertEqual(json.loads(settings.read_text())["terminal"]["backend"], "herdr-app")
+
+    def test_herdr_migration_requires_cao_when_formula_is_present(self):
+        marker = self.stub_brew(["herdr"])
+        (self.bin / "cao").unlink()
+        output = self.run_runner(groups=("ideos",), success=False)
+        self.assertIn("Cannot verify the CAO backend", output)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.brew_calls.read_text(), '["list", "--formula"]\n')
+        self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr"])
+
+    def test_herdr_migration_backend_command_errors_and_invalid_values_fail_closed(self):
+        marker = self.stub_brew(["herdr"])
+        for body in ["import sys\nsys.exit('Backend lookup failed')\n",
+                     "print('not JSON')\n", "print('null')\n"]:
+            with self.subTest(body=body):
+                self.stub("cao", body)
+                self.run_runner(groups=("ideos",), success=False)
+                self.assertFalse(marker.exists())
+                self.assertNotIn("uninstall", self.brew_calls.read_text())
+                self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr"])
+
+    def test_herdr_migration_blocks_running_herdr_and_cao_servers(self):
+        marker = self.stub_brew(["herdr"])
+        processes = [
+            {"name": "herdr", "command": "/opt/homebrew/bin/herdr --session cao"},
+            {"name": "python3.12", "command": "/venv/bin/python /home/user/.local/bin/cao-server --port 9889"},
+            {"name": "cao-server", "command": "cao-server"},
+            {"name": "python3.12", "command": "python -m cli_agent_orchestrator.api.main"},
+            {"name": "python3.12", "command": "uvicorn cli_agent_orchestrator.api.main:app --port 9889"},
+        ]
+        for process in processes:
+            with self.subTest(process=process):
+                self.put(self.processes, [process])
+                output = self.run_runner(groups=("ideos",), success=False)
+                self.assertIn("Stop CAO sessions", output)
+                self.assertIn("re-run bootstrap from a separate", output)
+                self.assertFalse(marker.exists())
+                self.assertNotIn("uninstall", self.brew_calls.read_text())
+                self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr"])
+        self.put(self.processes, [])
+        self.run_runner(groups=("ideos",))
+        self.assertTrue(marker.exists())
+
+    def test_herdr_migration_process_patterns_exclude_core_and_similar_names(self):
+        marker = self.stub_brew(["herdr"])
+        self.put(self.processes, [
+            {"name": "herdr-core", "command": "/opt/homebrew/bin/herdr-core"},
+            {"name": "herdr-app", "command": "/opt/homebrew/bin/herdr-app"},
+            {"name": "Herdr", "command": "/Applications/Herdr.app/Contents/MacOS/Herdr"},
+            {"name": "tail", "command": "tail -f /tmp/cao-server.log"},
+            {"name": "helper", "command": "/opt/bin/cao-server-helper"},
+        ])
+        self.run_runner(groups=("ideos",))
+        self.assertTrue(marker.exists())
+        self.assertIn("uninstall", self.brew_calls.read_text())
+
+    def test_herdr_migration_process_lookup_errors_fail_closed(self):
+        marker = self.stub_brew(["herdr"])
+        # pgrep uses 1 for no matches; failures must return a different status
+        self.stub("pgrep", "import sys\nprint('Process lookup failed', file=sys.stderr)\nsys.exit(2)\n")
+        self.run_runner(groups=("ideos",), success=False)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.brew_calls.read_text(), '["list", "--formula"]\n')
+        self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr"])
+
+    def test_herdr_migration_failure_leaves_no_marker_and_retries(self):
+        marker = self.stub_brew(["herdr", "herdr-core"])
+        for operation in ["list", "uninstall"]:
+            with self.subTest(operation=operation):
+                self.put(self.brew_failure, operation)
+                self.assertIn("Simulated Homebrew failure",
+                              self.run_runner(groups=("ideos",), success=False))
+                self.assertFalse(marker.exists())
+                self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr", "herdr-core"])
+        self.brew_failure.unlink()
+        self.run_runner(groups=("ideos",))
+        self.assertTrue(marker.exists())
+
+    def test_herdr_migration_skips_non_ideos_hosts(self):
+        marker = self.stub_brew(["herdr"])
+        self.run_runner()
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.brew_calls.exists())
+        self.assertEqual(json.loads(self.brew_state.read_text()), ["herdr"])
+
+    def test_herdr_migration_check_and_tagged_runs_do_not_call_brew(self):
+        marker = self.stub_brew(["herdr"])
+        for flags in [("--check",), ("--tags", "unrelated"), ("--skip-tags", "unrelated")]:
+            with self.subTest(flags=flags):
+                output = self.run_runner(*flags, groups=("ideos",))
+                self.assertIn(HERDR_MIGRATION, output)
+                self.assertIn("Pending migration", output)
+                self.assertFalse(marker.exists())
+                self.assertFalse(self.brew_calls.exists())
 
     def test_clean_account_and_second_run(self):
         self.run_runner()

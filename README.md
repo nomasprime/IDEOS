@@ -5,19 +5,49 @@ Ansible configuration for IDEOS workstations.
 ## Profiles
 
 - `human_workstations`: full interactive workstation setup for machines used
-  directly by humans.
-- `agent_workstations`: non-GUI developer/tooling subset for machines used by
-  AI agents and automation.
+  directly by humans
+- `agent_workstations`: developer/tooling subset for machines used by AI agents
+  and automation, including the shared Codex and Herdr desktop apps
 
 Both groups are children of `ideos` in `etc/hosts`.
 
-Both groups install Claude Code, the Codex CLI and stock CAO with the herdr
-terminal backend. After the shared roles, full bootstrap runs apply pending
-migrations in ID order, recording success under
+Both groups install Claude Code, the Codex CLI and CAO with the herdr-app
+terminal backend. Homebrew installs the `homebrew/cask/herdr-app` cask and the
+`seshness/herdr/herdr-core` formula, which provides `hc` and `herdr-core`.
+CAO runs its terminals in its own herdr-core session `cao`. Herdr.app does not
+show them until that session is registered as a machine from the app's core:
+
+```sh
+hc machine add --via "sh -c" --name cao-local --session cao
+```
+
+Run this outside any CAO terminal; running it inside CAO fails with
+`sh -c is this core`. This registration is manual; bootstrap does not do this yet.
+On human workstations, iTerm retains its `tmux` profile for separate shell sessions.
+
+IDEOS supplies `ideos_code_supervisor` and `ideos_reviewer` on Claude Code, and
+`ideos_developer` on Codex with the `cao-writable` sandbox profile. The profiles
+live in `~/.local/share/ideos/cao/agents/`; CAO's stock profiles remain available.
+A migration removes stock-name local copies only after verifying the IDEOS
+replacements and confirming that the copies have no other edits.
+
+After the shared roles, full bootstrap runs apply pending migrations in ID
+order, recording success under
 `$XDG_STATE_HOME/ideos/migrations/` (default `~/.local/state/ideos/migrations/`).
 Check mode and runs limited by tags or `--start-at-task` list pending migrations
 without applying them. Failed migrations retry on the next full run.
 [CAO skills and migration plan](spec/SPEC-cao-skills.md)
+
+On existing hosts, finish and stop CAO sessions, stop `cao-server` and all
+`herdr` processes, and keep them stopped while running bootstrap from a separate
+shell. A running CAO server keeps the backend chosen at startup even after its
+settings change. The retirement migration refuses to remove the old `herdr`
+formula while either service is running or CAO still selects `herdr`; stop the
+services or fix the core installation and re-run bootstrap if it fails. If CAO
+is missing or its backend cannot be verified, the formula is kept until CAO is
+restored. After a successful bootstrap, restart CAO to use the new terminal
+backend. Viewing its terminals in Herdr.app also requires the manual registration
+above.
 
 ## Local Setup
 
@@ -87,23 +117,6 @@ Other Macs can still connect to `SAM` over Tailscale for shell access:
 ```
 ssh sam@SAM
 ```
-
-For iOS shell access to herdr sessions, bootstrap installs `mosh`, Moshi's
-host helper (`moshi-hook`), and its Claude Code and Codex hooks. It also turns
-off Codex's shared background server so hook installation is non-interactive.
-Connect Tailscale on your phone, then pair Moshi with `SAM` using Easy Pair:
-
-1. On `SAM`, turn off Tailscale SSH with `tailscale set --ssh=false` and keep
-   macOS Remote Login enabled for `sam` — Easy Pair relies on the OS sshd and
-   the account's `authorized_keys`
-2. Run `moshi-hook host setup` on `SAM` (not from the phone)
-3. In Moshi on your phone, open Easy Pair and scan the QR code shown on `SAM`
-   — treat the QR as a temporary access token and do not share it
-4. Run `moshi-hook doctor` on `SAM` to check the setup
-
-Connect to `sam@<SAM tailscale IP>`. If `mosh-server` is not found on PATH,
-set the client's server command to `/opt/homebrew/bin/mosh-server`. If the
-macOS firewall is enabled, allow incoming connections for `mosh-server`.
 
 ## Useful Commands
 

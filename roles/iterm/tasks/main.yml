@@ -23,7 +23,7 @@
     path: ~/Library/Application Support/iTerm2/DynamicProfiles
     state: directory
 
-- name: install tmux and Herdr iTerm2 profiles
+- name: install tmux iTerm2 profile
   ansible.builtin.template:
     src: ideos.json.j2
     dest: ~/Library/Application Support/iTerm2/DynamicProfiles/ideos.json

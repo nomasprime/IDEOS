@@ -1,5 +1,21 @@
 ---
-- name: install herdr
+- name: tap herdr repository
+  homebrew_tap:
+    name: seshness/herdr
+    state: present
+
+- name: trust herdr repository
+  command: "{{ brew['prefix'] }}/bin/brew trust seshness/herdr"
+  register: herdr_trust
+  # Homebrew prints "Already trusted tap: ..." without changing existing trust
+  changed_when: "'Trusted tap: seshness/herdr' in herdr_trust.stdout_lines"
+
+- name: install herdr-core
   homebrew:
-    name: herdr
+    name: seshness/herdr/herdr-core
+    state: present
+
+- name: install herdr-app
+  homebrew_cask:
+    name: homebrew/cask/herdr-app
     state: present

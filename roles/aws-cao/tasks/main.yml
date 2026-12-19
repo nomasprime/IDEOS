@@ -13,14 +13,14 @@
       changed_when:
         - "'`cli-agent-orchestrator` is already installed' not in aws_cao_install.stderr_lines"
 
-    - name: find herdr on the target
-      ansible.builtin.shell: command -v herdr
-      register: aws_cao_herdr
+    - name: find herdr-core on the target
+      ansible.builtin.shell: command -v hc || command -v herdr-core
+      register: aws_cao_herdr_core
       changed_when: false
-      failed_when: aws_cao_herdr.rc not in [0, 1]
+      failed_when: aws_cao_herdr_core.rc not in [0, 1]
 
-    - name: configure herdr when installed
-      when: aws_cao_herdr.rc == 0
+    - name: configure herdr-app when herdr-core is installed
+      when: aws_cao_herdr_core.rc == 0
       block:
         - name: find the uv tool executable directory
           ansible.builtin.command:
@@ -47,13 +47,13 @@
           when: aws_cao_settings_file.stat.exists
           no_log: true
 
-        - name: select herdr as the CAO backend
+        - name: select herdr-app as the CAO backend
           ansible.builtin.command:
-            argv: ["{{ aws_cao_tool_bin.stdout }}/cao", config, set, terminal.backend, herdr]
+            argv: ["{{ aws_cao_tool_bin.stdout }}/cao", config, set, terminal.backend, herdr-app]
           # Parse existing settings before using CAO versions that replace invalid JSON
           when: >-
             not aws_cao_settings_file.stat.exists or
-            (aws_cao_settings.content | b64decode | from_json).get('terminal', {}).get('backend') != 'herdr'
+            (aws_cao_settings.content | b64decode | from_json).get('terminal', {}).get('backend') != 'herdr-app'
 
 - name: manage Codex sandbox settings for CAO
   vars:

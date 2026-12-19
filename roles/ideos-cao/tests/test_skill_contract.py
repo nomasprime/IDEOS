@@ -21,7 +21,8 @@ class SkillContractTest(unittest.TestCase):
         self.assertIsNotNone(cao, "Install CAO to run its skill validators")
         self.python = Path(Path(cao).read_text().splitlines()[0][2:])
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("CAO_")}
-        self.env.update(HOME=str(self.root), CAO_HOME_DIR=str(self.root / "cao"), PYTHONDONTWRITEBYTECODE="1")
+        self.env.update(HOME=str(self.root), CAO_HOME_DIR=str(self.root / "cao"),
+                        CODEX_HOME=str(self.root / "codex"), PYTHONDONTWRITEBYTECODE="1")
 
     def errors(self, root=None):
         code = "from validate_skills import validate; import json, sys; print(json.dumps(validate(sys.argv[1])))"

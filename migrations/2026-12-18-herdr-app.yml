@@ -1,0 +1,94 @@
+---
+- name: retire the herdr TUI formula
+  when: "'ideos' in group_names"
+  block:
+    - name: list installed Homebrew formulae
+      ansible.builtin.command:
+        argv: ["{{ brew['prefix'] }}/bin/brew", list, --formula]
+        chdir: "{{ ansible_env.HOME }}"
+      register: ideos_migration_formulae
+      changed_when: false
+
+    - name: verify the herdr TUI formula can be removed
+      when: "'herdr' in ideos_migration_formulae.stdout_lines"
+      block:
+        - name: find the uv tool executable directory
+          ansible.builtin.command:
+            argv: ["{{ brew['prefix'] }}/bin/uv", tool, dir, --bin]
+            chdir: "{{ ansible_env.HOME }}"
+          register: ideos_migration_tool_bin
+          changed_when: false
+
+        - name: check for the installed CAO executable
+          ansible.builtin.stat:
+            path: "{{ ideos_migration_tool_bin.stdout }}/cao"
+            get_checksum: false
+          register: ideos_migration_cao
+
+        - name: require CAO before retiring herdr
+          ansible.builtin.assert:
+            that:
+              - ideos_migration_cao.stat.exists
+              - ideos_migration_cao.stat.executable | default(false)
+            fail_msg: >-
+              Cannot verify the CAO backend because its uv tool executable is missing
+              or not executable. Keep herdr installed, restore CAO, and re-run bootstrap.
+
+        - name: read the configured CAO backend
+          ansible.builtin.command:
+            argv: ["{{ ideos_migration_tool_bin.stdout }}/cao", config, get, terminal.backend]
+            chdir: "{{ ansible_env.HOME }}"
+          register: ideos_migration_backend
+          changed_when: false
+
+        - name: require CAO to have left the herdr backend
+          ansible.builtin.assert:
+            that:
+              - (ideos_migration_backend.stdout | from_json) is string
+              - (ideos_migration_backend.stdout | from_json) != 'herdr'
+            fail_msg: >-
+              CAO has not left the herdr backend. Ensure hc or herdr-core is installed
+              so aws-cao can select herdr-app, then re-run bootstrap. Keep herdr installed.
+
+        # Process names are visible across users: Homebrew's shared binary may
+        # serve another account. Exact names exclude herdr-core, herdr-app and
+        # the capitalized Herdr app; all herdr clients and servers must stop
+        - name: check for running herdr processes
+          ansible.builtin.command:
+            argv: [pgrep, -x, herdr]
+            chdir: "{{ ansible_env.HOME }}"
+          register: ideos_migration_herdr_processes
+          changed_when: false
+          failed_when: ideos_migration_herdr_processes.rc not in [0, 1]
+
+        # Full arguments are reliably visible only for the target account on
+        # macOS. Other users' arguments may be hidden; a herdr-backend server
+        # with live terminals also has herdr processes caught by the check above
+        # cao-server is a Python entry point, so match its full argument token
+        # Also cover python -m and uvicorn launches of the same server module
+        # Token boundaries exclude names such as cao-server.log and cao-server-helper
+        - name: check for running CAO servers
+          ansible.builtin.command:
+            argv:
+              - pgrep
+              - -f
+              - '(^|[[:space:]/])(cao-server|cli_agent_orchestrator[.]api[.]main(:app)?)([[:space:]]|$)'
+            chdir: "{{ ansible_env.HOME }}"
+          register: ideos_migration_cao_processes
+          changed_when: false
+          failed_when: ideos_migration_cao_processes.rc not in [0, 1]
+
+        - name: require stopped CAO sessions and herdr before removal
+          ansible.builtin.assert:
+            that:
+              - ideos_migration_herdr_processes.rc == 1
+              - ideos_migration_cao_processes.rc == 1
+            fail_msg: >-
+              A herdr or CAO server process is still running. Stop CAO sessions,
+              cao-server, and herdr on this host, then re-run bootstrap from a separate
+              shell. Changing settings does not switch a running server's backend.
+
+        - name: uninstall the herdr TUI formula
+          ansible.builtin.command:
+            argv: ["{{ brew['prefix'] }}/bin/brew", uninstall, --formula, herdr]
+            chdir: "{{ ansible_env.HOME }}"

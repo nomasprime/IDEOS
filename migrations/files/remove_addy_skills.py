@@ -1,4 +1,4 @@
-"""One-time removal of IDEOS's paired provider install using CAO's installed Python.
+"""One-time provider/profile migrations using CAO's installed Python.
 
 Commands and ownership rules were carried forward from the retired role's
 providers.py and legacy.py. Standalone installs are reported, never retired here.
@@ -11,6 +11,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+import yaml
 
 
 PROFILE_NAMES = ("code_supervisor", "developer", "reviewer")
@@ -149,11 +151,7 @@ def unregister(home, folders, state):
 
 def restore_profiles():
     from cli_agent_orchestrator.constants import AGENT_CONTEXT_DIR, CAO_HOME_DIR, LOCAL_AGENT_STORE_DIR
-    from cli_agent_orchestrator.services.settings_service import (
-        get_disabled_agent_dirs, get_extra_agent_dirs, installed_context_lookup_dirs, usable_agent_dirs,
-    )
-    from cli_agent_orchestrator.utils.agent_profiles import _read_agent_profile_source
-    from cli_agent_orchestrator.utils.paths import normalized_path
+    from cli_agent_orchestrator.services.settings_service import installed_context_lookup_dirs
 
     settings = CAO_HOME_DIR / "settings.json"
     if settings.exists() and not isinstance(json.loads(settings.read_text()), dict):
@@ -169,18 +167,170 @@ def restore_profiles():
                         path.parent.rmdir()
                     changed = True
 
-    packaged = resources.files("cli_agent_orchestrator.agent_store")
+    check_profiles(tolerate_provider_keys=True)
+    return changed
+
+
+def profile_candidates(names):
+    """Enumerate enabled candidate files for diagnostics and pre-deletion checks.
+
+    This is an inventory, not a lookup implementation: CAO still chooses the
+    resolved text in check_profiles. Checking every remaining candidate also
+    catches an edited copy currently hidden behind a stock context copy.
+    """
+    from cli_agent_orchestrator.constants import LOCAL_AGENT_STORE_DIR
+    from cli_agent_orchestrator.services.settings_service import (
+        get_disabled_agent_dirs, get_extra_agent_dirs, usable_agent_dirs,
+    )
+    from cli_agent_orchestrator.utils.paths import normalized_path
+
     disabled = {normalized_path(d) for d in get_disabled_agent_dirs()}
     folders = [LOCAL_AGENT_STORE_DIR, *map(Path, usable_agent_dirs().values()), *map(Path, get_extra_agent_dirs())]
+    return {name: sorted({path for folder in folders if normalized_path(folder) not in disabled
+                          for path in [folder / f"{name}.md", folder / name / "agent.md"] if path.is_file()})
+            for name in names}
+
+
+def check_profiles(expected=None, tolerate_provider_keys=False):
+    """Use CAO lookup; tolerate provider pins only for the earlier Addy migration."""
+    from cli_agent_orchestrator.utils.agent_profiles import _read_agent_profile_source
+
+    stock = expected is None
+    if stock:
+        packaged = resources.files("cli_agent_orchestrator.agent_store")
+        expected = {name: (packaged / f"{name}.md").read_text() for name in PROFILE_NAMES}
+        label = "CAO profile still overrides the built-in"
+    else:
+        label = "CAO profile does not resolve to the IDEOS replacement"
+    candidates = profile_candidates(expected)
     failures = []
-    for name in PROFILE_NAMES:
-        if _read_agent_profile_source(name) != (packaged / f"{name}.md").read_text():
-            candidates = sorted({str(path) for folder in folders if normalized_path(folder) not in disabled
-                                 for path in [folder / f"{name}.md", folder / name / "agent.md"] if path.is_file()})
-            failures.append(f"CAO profile still overrides the built-in: {name}\n" + "\n".join(candidates))
+    for name, text in expected.items():
+        try:
+            loaded = _read_agent_profile_source(name)
+        except FileNotFoundError:
+            loaded = None
+        matches = (stock_profile_matches(loaded, text, name, tolerate_provider_keys)
+                   if stock and loaded is not None else loaded == text)
+        if not matches:
+            failures.append(f"{label}: {name}\n" + "\n".join(map(str, candidates[name])))
     if failures:
         raise RuntimeError("\n".join(failures))
-    return changed
+
+
+def profile_frontmatter(text):
+    """Return source lines and the unconstructed YAML mapping, when present."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return lines, None
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end is None:
+        return lines, None
+    try:
+        node = yaml.compose("".join(lines[1:end]))
+    except yaml.YAMLError as error:
+        raise ValueError(f"Invalid profile frontmatter: {error}") from error
+    if not isinstance(node, yaml.MappingNode) or node.flow_style:
+        return lines, None
+    return lines, node
+
+
+def without_top_level_keys(text, keys):
+    """Remove only named top-level fields, retaining all other source text.
+
+    YAML source marks avoid reserializing unrelated metadata or treating a
+    key-looking line in a nested mapping or block scalar as a top-level key.
+    """
+    lines, node = profile_frontmatter(text)
+    if node is None:
+        return text
+    removed = set()
+    for key, value in node.value:
+        if (isinstance(key, yaml.ScalarNode) and key.tag == "tag:yaml.org,2002:str"
+                and key.value in keys):
+            # Aliases can point backwards; fail closed instead of removing
+            # unrelated text. The hand-edited copies use ordinary scalar values.
+            if value.start_mark.index < key.end_mark.index:
+                raise ValueError("Aliased frontmatter requires manual review")
+            stop = value.end_mark.line + bool(value.end_mark.column)
+            removed.update(range(key.start_mark.line + 1, stop + 1))
+    return "".join(line for i, line in enumerate(lines) if i not in removed)
+
+
+def stock_profile_matches(text, builtin, name, tolerate_provider_keys=False):
+    """Accept stock text, optionally with exactly one matching CAO install stamp."""
+    try:
+        if tolerate_provider_keys:
+            text = without_top_level_keys(text, {"provider", "codexProfile"})
+        _, node = profile_frontmatter(text)
+        stems = [] if node is None else [value for key, value in node.value
+                                        if isinstance(key, yaml.ScalarNode) and key.value == "x-cao-source-stem"]
+        if stems:
+            # Reject duplicates, non-string values and another profile's stamp.
+            # Nested/body fields are never removed and therefore fail equality.
+            if (len(stems) != 1 or not isinstance(stems[0], yaml.ScalarNode)
+                    or stems[0].tag != "tag:yaml.org,2002:str" or stems[0].value != name):
+                return False
+            text = without_top_level_keys(text, {"x-cao-source-stem"})
+        return text == builtin
+    except ValueError:
+        return False
+
+
+def check_stock_candidates(pending):
+    """Reject non-stock fallback candidates before any provider pin is removed."""
+    packaged = resources.files("cli_agent_orchestrator.agent_store")
+    failures = []
+    for name, candidates in profile_candidates(PROFILE_NAMES).items():
+        builtin = (packaged / f"{name}.md").read_text()
+        for path in candidates:
+            if path in pending:
+                continue
+            try:
+                with path.open(newline="") as source:
+                    matches = stock_profile_matches(source.read(), builtin, name)
+                if not matches:
+                    failures.append(f"CAO profile candidate is not stock: {path}")
+            except (OSError, ValueError) as error:
+                failures.append(f"{path}: {error}")
+    if failures:
+        raise RuntimeError("\n".join(failures))
+
+
+def migrate_stock_profiles():
+    from cli_agent_orchestrator.constants import LOCAL_AGENT_STORE_DIR
+
+    home = Path.home().resolve()
+    os.chdir(home)
+    packaged = resources.files("cli_agent_orchestrator.agent_store")
+    pending, failures = [], []
+    # Validate every candidate before deleting any, including on a partial retry.
+    for name in PROFILE_NAMES:
+        path = LOCAL_AGENT_STORE_DIR / f"{name}.md"
+        if not os.path.lexists(path):
+            continue
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("not a regular file")
+            with path.open(newline="") as source:
+                actual = without_top_level_keys(source.read(), {"provider", "codexProfile"})
+            if actual != without_top_level_keys((packaged / f"{name}.md").read_text(), {"provider", "codexProfile"}):
+                raise ValueError("differs from the packaged built-in beyond provider/codexProfile")
+        except (OSError, ValueError) as error:
+            failures.append(f"{path}: {error}")
+        else:
+            pending.append(path)
+    if failures:
+        raise RuntimeError("Refusing to remove modified stock profiles:\n" + "\n".join(failures))
+
+    if pending:
+        check_stock_candidates(pending)
+        replacements = home / ".local/share/ideos/cao/agents"
+        expected = {f"ideos_{name}": (replacements / f"ideos_{name}.md").read_text() for name in PROFILE_NAMES}
+        check_profiles(expected)
+    for path in pending:
+        path.unlink()
+    check_profiles()
+    return bool(pending)
 
 
 def migrate():
@@ -206,6 +356,8 @@ def migrate():
 
 if __name__ == "__main__":
     try:
-        print(json.dumps({"changed": migrate()}))
+        if sys.argv[1:] not in ([], ["--stock-profiles"]):
+            raise ValueError("Expected no arguments or --stock-profiles")
+        print(json.dumps({"changed": migrate_stock_profiles() if sys.argv[1:] else migrate()}))
     except (OSError, ValueError, RuntimeError) as error:
         sys.exit(str(error))

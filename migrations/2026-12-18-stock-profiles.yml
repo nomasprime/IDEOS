@@ -1,0 +1,16 @@
+---
+- name: find the installed CAO tool environment
+  ansible.builtin.command:
+    argv: ["{{ brew['prefix'] }}/bin/uv", tool, dir]
+    chdir: "{{ ansible_env.HOME }}"
+  register: ideos_migration_uv_tools
+  changed_when: false
+
+- name: retire provider overrides after verifying IDEOS replacements
+  ansible.builtin.script:
+    cmd: "{{ (ideos_migration_file | dirname ~ '/files/remove_addy_skills.py') | quote }} --stock-profiles"
+    executable: "{{ ideos_migration_uv_tools.stdout }}/cli-agent-orchestrator/bin/python"
+    # As in the Addy migration, Python enters HOME safely before doing work
+    chdir: /
+  register: ideos_migration_stock_profiles
+  changed_when: (ideos_migration_stock_profiles.rc | default(1)) == 0 and (ideos_migration_stock_profiles.stdout | from_json).changed

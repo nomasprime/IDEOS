@@ -50,9 +50,15 @@ class RoleTest(unittest.TestCase):
         self.role = self.root / "roles/ideos-cao"
         shutil.copytree(ROLE, self.role)
         self.sources = self.role / "files"
+        # Generic sync fixtures start empty; the shipped-profile test restores
+        # the real tree and verifies it through CAO's parser and lookup.
+        for path in (self.sources / "agents").iterdir():
+            if path.name != ".gitkeep":
+                path.unlink()
         self.destination = self.home / ".local/share/ideos/cao"
         self.facts = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin",
-                      "CAO_HOME_DIR": str(self.home / "custom cao")}
+                      "CAO_HOME_DIR": str(self.home / "custom cao"),
+                      "CODEX_HOME": str(self.home / "custom codex")}
         self.settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("CAO_", "CODEX_", "CLAUDE_", "ANSIBLE_", "UV_"))
@@ -145,7 +151,7 @@ assert _read_agent_profile_source('ideos_fixture') == Path(sys.argv[2]).read_tex
             with self.subTest(legacy=legacy):
                 skills = [str(self.home / "user skills"), "/another/skills"]
                 agents = ["/another/agents", str(self.home / "user agents")]
-                data = {"terminal": {"backend": "herdr"}, "unrelated": {"keep": True}}
+                data = {"terminal": {"backend": "herdr-app"}, "unrelated": {"keep": True}}
                 if legacy:
                     data.update(extra_skill_dirs=skills, extra_agent_dirs=agents)
                 else:
@@ -282,3 +288,66 @@ assert _read_agent_profile_source('ideos_fixture') == Path(sys.argv[2]).read_tex
         self.assertEqual(agent.read_text(), PROFILE)
         self.assertFalse(agent.is_symlink())
         self.assertEqual((self.home / "outside/keep").read_text(), "Untouched\n")
+
+    def test_shipped_profiles_sync_resolve_and_parse_with_expected_providers(self):
+        shutil.copytree(ROLE / "files/agents", self.sources / "agents", dirs_exist_ok=True)
+        self.run_role()
+        installed = self.destination / "agents"
+        for source in (ROLE / "files/agents").iterdir():
+            if source.name != ".gitkeep":
+                self.assertEqual((installed / source.name).read_bytes(), source.read_bytes())
+        code = r"""from pathlib import Path
+import re, shlex, sys
+from importlib import resources
+from cli_agent_orchestrator.providers.codex import CodexProvider
+from cli_agent_orchestrator.utils.agent_profiles import (
+    _read_agent_profile_source, load_agent_profile, list_agent_profiles, resolve_provider,
+)
+from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
+root = Path(sys.argv[1])
+for suffix, provider, role in [('code_supervisor', 'claude_code', 'supervisor'),
+                               ('developer', 'codex', 'developer'),
+                               ('reviewer', 'claude_code', 'reviewer')]:
+    name = 'ideos_' + suffix
+    text = (root / (name + '.md')).read_text()
+    assert _read_agent_profile_source(name) == text
+    profile = load_agent_profile(name)
+    assert profile.name == name and profile.provider == provider and profile.role == role
+    assert resolve_provider(name, 'kiro_cli') == provider
+    assert 'cao-mcp-server' in profile.mcpServers
+    assert profile.skills is None
+    assert 'Adapted by IDEOS' not in profile.system_prompt
+    builtin = (resources.files('cli_agent_orchestrator.agent_store') / (suffix + '.md')).read_text()
+    expected = builtin.replace('name: ' + suffix + '\n',
+                               'name: ' + name + '\nprovider: ' + provider + '\n' +
+                               ('codexProfile: cao-writable\n' if suffix == 'developer' else ''), 1)
+    if suffix == 'code_supervisor':
+        expected = expected.replace('agent_name: developer', 'agent_name: ideos_developer')
+        expected = expected.replace('agent_name: reviewer', 'agent_name: ideos_reviewer')
+    notice = ('# Adapted by IDEOS from cli-agent-orchestrator 2.5.5: renamed profile,\n'
+              '# pinned provider' + (', selected cao-writable' if suffix == 'developer' else '') +
+              (', renamed worker profile references' if suffix == 'code_supervisor' else '') + '.\n'
+              '# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.\n'
+              '# Licensed under Apache-2.0; see LICENSE and NOTICE in this folder.\n')
+    expected = expected.replace('---\n', '---\n' + notice, 1)
+    assert text == expected, 'Unreviewed profile drift: ' + name
+    if suffix == 'developer':
+        assert profile.codexProfile == 'cao-writable'
+        allowed = resolve_allowed_tools(profile.allowedTools, profile.role)
+        assert '*' not in allowed
+        codex = CodexProvider('fixture', 'fixture', 'fixture', agent_profile=name, allowed_tools=allowed)
+        command = shlex.split(codex._build_codex_command())
+        assert command[:3] == ['codex', '--profile', 'cao-writable']
+        assert '--yolo' not in command
+    if suffix == 'code_supervisor':
+        assert 'agent_name: ideos_developer' in text and 'agent_name: ideos_reviewer' in text
+        assert re.findall(r'agent_name:\s*([a-z_]+)', text) == ['ideos_developer', 'ideos_reviewer']
+names = {entry['name'] for entry in list_agent_profiles()}
+assert not names.intersection({'LICENSE', 'NOTICE'})
+"""
+        result = subprocess.run([str(self.cao_python), "-c", code, str(installed)],
+                                cwd=self.home, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        before = self.snapshot()
+        self.assertRegex(self.run_role(), r"changed=0\s")
+        self.assertEqual(self.snapshot(), before)
