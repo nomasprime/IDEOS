@@ -437,16 +437,13 @@ print('All three loaded profile texts match packaged built-ins')
     def stock_role_tasks(self, binary="hc"):
         if binary:
             self.stub(binary, "")
-        self.stub("uv", """import os, sys
+        self.stub("uv", """import sys
 if sys.argv[1:] == ['tool', 'install', 'cli-agent-orchestrator']:
     print('`cli-agent-orchestrator` is already installed', file=sys.stderr)
 elif sys.argv[1:] == ['tool', 'dir', '--bin']:
     print(%r)
 elif sys.argv[1:] == ['tool', 'dir']:
     print(%r)
-elif sys.argv[1:7] == ['run', '--no-project', '--python', '>=3.11', 'python', '-c']:
-    assert len(sys.argv) == 8
-    os.execv(sys.executable, [sys.executable, *sys.argv[6:]])
 else:
     raise AssertionError(sys.argv)
 """ % (str(self.bin), str(self.cao_python.parent.parent.parent)))
@@ -456,7 +453,7 @@ else:
         role = REPO / "roles/aws-cao"
         return yaml.safe_load((role / "tasks/main.yml").read_text())
 
-    def test_stock_role_selects_herdr_app_and_keeps_codex_profile(self):
+    def test_stock_role_selects_herdr_app_and_leaves_codex_alone(self):
         tasks = self.stock_role_tasks()
         settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
         # Existing IDEOS hosts must move off the retired TUI backend
@@ -466,12 +463,16 @@ else:
         self.assertEqual(data["terminal"]["backend"], "herdr-app")
         self.assertNotIn("herdr_app_session", data["terminal"])
         self.assertEqual(data["keep"], "this")
-        self.assertEqual((Path(self.facts["CODEX_HOME"]) / "cao-writable.config.toml").read_bytes(),
-                         b'sandbox_mode = "workspace-write"\napproval_policy = "never"\n')
+        codex = Path(self.facts["CODEX_HOME"])
+        self.assertFalse(codex.exists())
         self.verify_stock()
+        # An existing profile is opaque to this role, even if it cannot be parsed
+        profile = codex / "cao-writable.config.toml"
+        self.put(profile, "Codex state")
         before = settings.stat().st_mtime_ns
         self.assertRegex(self.run_runner(tasks=tasks), r"changed=0\s")
         self.assertEqual(settings.stat().st_mtime_ns, before)
+        self.assertEqual(profile.read_text(), "Codex state")
 
     def test_stock_role_accepts_herdr_core_without_hc(self):
         tasks = self.stock_role_tasks(binary="herdr-core")

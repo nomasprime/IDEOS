@@ -25,9 +25,22 @@ Run this outside any CAO terminal; running it inside CAO fails with
 `sh -c is this core`. This registration is manual; bootstrap does not do this yet.
 On human workstations, iTerm retains its `tmux` profile for separate shell sessions.
 
-IDEOS supplies `ideos_code_supervisor` and `ideos_reviewer` on Claude Code, and
-`ideos_developer` on Codex with the `cao-writable` sandbox profile. The profiles
-live in `~/.local/share/ideos/cao/agents/`; CAO's stock profiles remain available.
+IDEOS runs `ideos_code_supervisor` and `ideos_developer` on Codex with
+`gpt-6.3-astra`. The read-only supervisor uses `xhigh` effort and can use the
+whole CAO MCP server for orchestration. The developer uses `high` effort and
+`workspace-write`. Neither Codex profile prompts for approval. Both refuse
+calls that require approval unless they're pre-approved.
+IDEOS pre-approves only `send_message`, `memory_recall` and `memory_store` for
+the developer. Both profiles use `codexProfile: cao-writable` to suppress
+`--yolo` and set their policies in `codexConfig`. Codex owns the optional file.
+
+`ideos_reviewer` uses Claude Code with `claude-opus-5-6`, `max` effort and
+`auto` permission mode. CAO passes `--disallowedTools` to Claude Code, which
+enforces the restrictions on file edits and shell commands.
+[Opus 5.6 requires Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config).
+Check `claude --version` and run `brew upgrade --cask claude-code` if needed.
+Bootstrap leaves an installed client at its current version.
+The profiles live in `~/.local/share/ideos/cao/agents/`. CAO's stock profiles remain available.
 A migration removes stock-name local copies only after verifying the IDEOS
 replacements and confirming that the copies have no other edits.
 

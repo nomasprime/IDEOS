@@ -1,6 +1,6 @@
 # Rebuild CAO agents on IDEOS-owned skills
 
-Status: Approved. Tasks 1, 1a and 2 are provisioned on this host: both existing migration markers (`2026-12-12-addy-skills` and `2026-12-18-herdr-app`) and both `extra_dirs` entries are present. Task 3 is implemented and tested, awaiting provisioning. Workflow-specific skills and further profile changes wait for the definition under Next. Replaces `spec/SPEC-agent-skills-installation.md`, which task 1 deletes; it remains in git history.
+**Status.** Tasks 1, 1a, 2 and 3 are provisioned on this host. All three migration markers are present. Task 4 covers all three profiles’ launch settings and supersedes task 1a’s file management. Review 7 approved revision 7. Revision 8 has passed offline checks and awaits review, commit, provisioning and live checks of both callbacks and reviewer permissions. Workflow-specific skills and further profile changes wait for the definition under Next. This spec replaces `spec/SPEC-agent-skills-installation.md`, which remains in git history.
 
 ## Objective
 
@@ -29,15 +29,20 @@ Checked against the installed `cli-agent-orchestrator` 2.5.5:
 - **Checking where a profile loads from.** `cao profile list` shows only a source label, and every extra folder is labelled `custom`, so it cannot show which file won. CAO has no function that returns the winning path, but `cli_agent_orchestrator.utils.agent_profiles._read_agent_profile_source(name)` returns the text of the profile CAO would load, applying the real lookup order, the disabled-folder rules and the built-ins. A check runs it from CAO’s installed Python and compares the result with the expected file: the packaged built-in for a stock name, or the repo file for an `ideos_*` profile. Matching text is the pass condition, so IDEOS does not reimplement CAO’s lookup. The function is private, so a CAO upgrade that renames it breaks the check loudly rather than silently
 - **Installed copies.** Installing a profile also writes a copy to CAO’s agent-context folder, which is one of the folders searched before `agents.extra_dirs` and the built-ins. Running `cao install ideos_*` creates agent-context copies that shadow the synced files, so later IDEOS edits will not take effect while those copies remain
 - **Settings.** `cao config get <key>` prints JSON. `cao config set <key> <json-array>` replaces the whole list, and it rewrites the settings file even when the value has not changed
-- **Codex sandbox.** CAO starts Codex with `--yolo`, meaning no sandbox, unless the profile sets `codexProfile` and its `allowedTools` does not include `"*"`. `codexConfig` only adds `-c` overrides after that choice, so it cannot supply a sandbox on its own
+- **Codex sandbox.** When `codexProfile` is set and the effective `allowedTools` excludes `"*"`, CAO passes `--profile` and lets Codex enforce its sandbox settings. Otherwise CAO passes `--yolo`, which bypasses the sandbox. CAO adds `codexConfig` values as `-c` overrides after this choice, so `codexConfig` cannot enable the sandbox on its own
 
 ## Decisions
 
 - **Paths.** Folders follow the target account’s overrides, with their usual defaults: `CAO_HOME_DIR`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `XDG_STATE_HOME` (default `~/.local/state`). IDEOS skills and profiles live at the fixed path `~/.local/share/ideos/cao/skills/` and `~/.local/share/ideos/cao/agents/`, because skill bodies refer to their own files by that path (see task 2). Both are registered in the matching `extra_dirs` setting as expanded absolute paths, and any entries already there are kept
 - **Naming.** Skills are named `ideos-<name>` and profiles `ideos_<name>`, following each convention: Agent Skills names allow only lowercase letters, digits and hyphens, and CAO’s built-in profiles use underscores. Nothing overrides CAO’s built-ins or clashes with its `cao-*` skills. The shipped profiles are `ideos_code_supervisor`, `ideos_developer` and `ideos_reviewer`. CAO’s stock profiles stay available alongside IDEOS’s for comparison, and a missing IDEOS folder makes a launch fail instead of quietly falling back to a CAO built-in
-- **Providers by role.** `ideos_code_supervisor` and `ideos_reviewer` use `claude_code`; `ideos_developer` uses `codex` with `codexProfile: cao-writable`. These are adaptations of CAO 2.5.5’s built-ins, retaining their roles and MCP servers. The supervisor names the IDEOS workers. The developer’s effective tool list must not contain `"*"`, so its Codex profile selects the sandbox instead of `--yolo`. No `skills:` field is set. After a CAO upgrade, re-diff the three `ideos_*` profiles against the new built-ins by hand
+- **Providers by role.** Move `ideos_code_supervisor` to Codex for read-only coordination. Keep `ideos_developer` on Codex for workspace edits and `ideos_reviewer` on Claude Code for review. All three retain CAO 2.5.5’s built-in roles and MCP servers. The supervisor names the IDEOS workers. No `skills:` field is set. After a CAO upgrade, re-diff the three profiles against the new built-ins by hand
+- **Models and effort.** Pin `gpt-6.3-astra` for both Codex roles. Trial `xhigh` for the supervisor’s design judgement and `high` for the developer’s execution of a written spec. Revisit the split if reviews find more real bugs. Pin the reviewer to Opus 5.6 (`claude-opus-5-6`) with `max`, Claude Code’s highest effort
 - **Migration markers.** A finished migration writes `$XDG_STATE_HOME/ideos/migrations/<id>.done`. Markers are state, so they go under `XDG_STATE_HOME`. Plain marker files are used instead of Ansible local facts because they need no fact-gathering configuration
-- **Codex sandbox.** A Codex profile only gets a sandbox through `codexProfile`, so any IDEOS profile that runs Codex with write access names a Codex profile file. Codex writes its own state into the active profile file, including the `[hooks.state]` trust hashes, so IDEOS manages only the `sandbox_mode` and `approval_policy` keys in it and never replaces the whole file (task 1a). Until IDEOS adds its own Codex profile, the existing `cao-writable.config.toml` stays. When an IDEOS profile replaces it, for example with an IDEOS-named `ideos-cao-writable.config.toml`, a migration first confirms the replacement exists with the expected settings and only then deletes `cao-writable.config.toml`
+- **Codex sandbox and state.** Both Codex profiles set `codexProfile: cao-writable` only to suppress CAO’s default `--yolo`. Each pins `allowedTools` to its CAO 2.5.5 role’s tool list so a `settings.json` role override cannot grant `"*"` and force `--yolo`. Their `codexConfig` sets `approval_policy: never` and the role’s sandbox mode. Codex owns the optional `$CODEX_HOME/cao-writable.config.toml`. Ansible leaves it untouched, with no rename or migration planned. Maintaining a partial TOML editor to preserve Codex’s UI settings and hook trust required too much code
+- **CAO MCP approvals.** We accept whole-server approval for the supervisor because it orchestrates workers. Its read-only sandbox limits only its own writes, so it can still use `assign` or `handoff` with any profile, including stock profiles launched with `--yolo` or `--dangerously-skip-permissions`, and override worker models per call. To limit that risk, the supervisor prompt permits only `ideos_developer` and `ideos_reviewer` and both workers have explicit permissions. CAO does not enforce the profile names. Give the developer only `send_message`, `memory_recall` and `memory_store` approvals. Whole-server approval would let it use `assign` or `handoff` to start workers with `--yolo`. We rejected `on-request` because unattended agents can stall at approval prompts
+- **Reviewer permissions.** Use [Claude Code auto mode](https://code.claude.com/docs/en/permission-modes) to handle routine MCP calls without manual approval. CAO 2.5.5 rejects `dontAsk` and supplies no Claude `--allowedTools` rules. Pin the reviewer role’s tool list so local role overrides cannot enable writes or shell commands. Auto mode can still prompt, so verify the actual review workflow after provisioning
+- **Reviewer startup.** Check that the reviewer pane shows `auto` on every launch. If the model or account plan lacks auto mode, Claude Code can silently revert to default permissions and prompt on MCP calls. CAO does not answer Claude Code’s first-use auto mode dialog (`skipAutoPermissionPrompt` / `autoModeOptInDismissed`). You may need to answer once per host because Claude Code saves the choice in user settings. Only the user should decide whether to preset the global `skipAutoPermissionPrompt` setting. Separately, `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` dialogs can stall a headless pane in any permission mode because CAO cannot deny them per installed profile
+- **Worker environment.** Declare the variable names explicitly in `mcpServers.cao-mcp-server.env_vars`. CAO 2.5.5 automatically adds only `CAO_TERMINAL_ID` to that list. [CAO’s documentation on main](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/codex-cli.md#mcp-server-integration) describes a longer automatic list that a `codexConfig` override under the server disables. The explicit list keeps routing and memory consistent across that change
 - **Vendoring.** Adapted upstream skills keep Addy’s MIT notice in a `NOTICE` file in the skill folder and record the full upstream commit SHA they were taken from. Upstream changes are reviewed by hand
 - **Scope.** The skills are for CAO agents. Interactive Claude Code sessions on human workstations lose the `agent-skills:*` skills and `/agent-skills:*` commands when task 1 lands. Exposing IDEOS skills to interactive sessions is out of scope here
 - **Herdr app.** The stock install sets `terminal.backend = herdr-app`, with the `homebrew/cask/herdr-app` cask and `seshness/herdr/herdr-core` formula providing the app and terminal runtime. CAO uses its default `cao` session. Herdr.app shows CAO terminals only after the `cao` session is registered as a machine (manual for now; Task 03 automates it)
@@ -83,7 +88,7 @@ Leave other marketplaces, plugins, skills, profiles, `~/.agents/.skill-lock.json
 **Repository**
 
 - Delete `roles/agent-skills/` and remove it from `hosts.yml`
-- Reduce `roles/aws-cao` to installing the `cli-agent-orchestrator` uv tool and selecting the herdr-app backend. Delete `files/agent-store/`. Keep `files/codex/` and its copy task until task 5 replaces them
+- Reduce `roles/aws-cao` to installing the `cli-agent-orchestrator` uv tool and selecting the herdr-app backend. Delete `files/agent-store/`
 - Delete `spec/SPEC-agent-skills-installation.md` and replace the README paragraph about Addy’s skills with a short description of migrations and a link to this spec
 
 **Test fixture**
@@ -115,23 +120,11 @@ Use a temporary account or temporary `HOME` with stub `claude` and `codex` comma
 - `terminal.backend` is `herdr-app` when `hc` or `herdr-core` is installed
 - `grep -ri "addy\|agent-skills" --exclude-dir=.git .` matches only the migration, its tests, this spec and the README
 
-### 1a. Keep Codex’s saved state in the CAO sandbox profile
+### 1a. Preserve Codex’s saved state (file management superseded by task 4)
 
-A check-mode bootstrap showed that `roles/aws-cao`’s “install Codex profile for CAO” task replaces `$CODEX_HOME/cao-writable.config.toml` with the two-line repo file. Codex saves state into that file, including the `[hooks.state]` trust hashes, so every bootstrap removes hook trust, and the next Codex worker stops at the hook-trust prompt.
+Replacing the entire profile on bootstrap erased Codex’s `[tui…]` settings and `[hooks.state…]` trust hashes. Task 1a introduced a partial editor for the two sandbox settings. Task 4 removes that editor and leaves the file entirely to Codex. Ansible no longer creates, reads or modifies it.
 
-- Manage only the top-level `sandbox_mode = "workspace-write"` and `approval_policy = "never"` keys in that file. Create the file with those two keys if it is missing. Leave every other line and table unchanged
-- Each key must stay above the file’s first table header so TOML reads it as top-level
-- Delete `roles/aws-cao/files/codex/` if nothing uses it any more
-
-**Acceptance criteria**
-
-- Syntax check passes
-- Tests on a temporary `CODEX_HOME` cover these cases:
-  - a missing file is created with exactly the two keys
-  - a file containing Codex state (`[tui…]` and `[hooks.state…]` tables) keeps that state byte for byte, apart from the managed keys
-  - a key with a different value, or a key missing, is corrected above the first table
-  - a second run reports no changes
-- The real `~/.codex/cao-writable.config.toml` is not modified during development
+No migration is needed. The two settings on existing IDEOS installations already match the new `-c` overrides, and command-line values take precedence over conflicting profile values.
 
 ### 2. IDEOS-owned folders for skills and profiles
 
@@ -161,11 +154,11 @@ A check-mode bootstrap showed that `roles/aws-cao`’s “install Codex profile 
 - Running again, the `ideos-cao` role reports no changes
 - The real account’s `extra_dirs` and CAO settings are not modified during development
 
-When the first real skill lands, its task also checks that `load_skill` returns its body in a Claude session and in a Codex session started through CAO.
+When the first real skill lands, its task also checks that `load_skill` returns its body in a Claude session and in a Codex session started through CAO. Under `approval_policy: never`, the developer’s `load_skill` call is refused until the first skills task adds `mcp_servers.cao-mcp-server.tools.load_skill.approval_mode: approve` to its `codexConfig`.
 
 ### 3. IDEOS-managed provider profiles and retirement of stock-name overrides
 
-Ship `ideos_code_supervisor.md`, `ideos_developer.md` and `ideos_reviewer.md` in `roles/ideos-cao/files/agents/`, adapted from CAO 2.5.5’s built-ins. The existing role syncs these into `~/.local/share/ideos/cao/agents/` and registers that folder in `agents.extra_dirs`. Keep the built-in roles and MCP servers, apply the provider decision above, and use only `ideos_developer` and `ideos_reviewer` for worker profile references in the supervisor. Omit `skills:` so CAO’s default behaviour applies.
+Ship `ideos_code_supervisor.md`, `ideos_developer.md` and `ideos_reviewer.md` in `roles/ideos-cao/files/agents/`, adapted from CAO 2.5.5’s built-ins. The existing role syncs these into `~/.local/share/ideos/cao/agents/` and registers that folder in `agents.extra_dirs`. Keep the built-in roles and MCP servers, apply the provider decision above (updated by task 4), and use only `ideos_developer` and `ideos_reviewer` for worker profile references in the supervisor. Omit `skills:` so CAO’s default behaviour applies.
 
 Keep CAO’s Apache-2.0 `LICENSE` and `NOTICE` beside the copied profiles, and identify IDEOS’s changes in YAML frontmatter comments in each profile so the notice does not enter the system prompt. CAO 2.5.5’s `_scan_directory` ignores these extensionless regular files; profile lookup only reads `<name>.md` or `<name>/agent.md` there.
 
@@ -188,12 +181,60 @@ The shared helper in `migrations/files/remove_addy_skills.py` exposes this migra
 - An unrelated edit leaves every candidate intact and writes no marker; failed replacement validation also precedes all deletion
 - After removal, the stock names match the built-ins apart from a matching source stem, and agent-context and Codex state retain their contents and timestamps
 - Tests copy this host’s six real profile files read-only into a temporary account, cover pins at either end of frontmatter and reject wrong, nested or duplicate stems before deletion
-- A profile drift guard allows only the specified metadata, notice and worker-name changes; the real Codex command builder selects `--profile cao-writable` without `--yolo`
+- The drift guard permits only the specified metadata, notices, worker names and changes to the supervisor and reviewer prompts. The real Codex command builder selects `--profile cao-writable` without `--yolo` for both Codex profiles (updated by task 4)
 - Both touched test suites, the playbook syntax check and `git diff --check` pass without modifying the real account or running bootstrap
+
+### 4. Configure each CAO profile at launch
+
+Each [IDEOS profile](../roles/ideos-cao/files/agents/) pins its provider and top-level `model`. CAO passes the model as `--model`, Codex’s `codexConfig.model_reasoning_effort` as a `-c` override and Claude Code’s `claudeConfig.effort` as `--effort`.
+
+| Profile | Provider | Model | Effort | Sandbox or permission mode |
+| --- | --- | --- | --- | --- |
+| `ideos_code_supervisor` | `codex` | `gpt-6.3-astra` | `xhigh` | `read-only` |
+| `ideos_developer` | `codex` | `gpt-6.3-astra` | `high` | `workspace-write` |
+| `ideos_reviewer` | `claude_code` | `claude-opus-5-6` | `max` | `auto` |
+
+Use [Claude Code 2.1.354 or later for Opus 5.6](https://code.claude.com/docs/en/model-config). An older client can parse a model string without supporting that model. The Claude Code role uses `state: present`, so bootstrap leaves an installed client at its current version.
+
+The reviewer sets `permissionMode: auto` and pins `allowedTools` to `@builtin`, `fs_read`, `fs_list` and `@cao-mcp-server`. CAO passes native write and shell tools as [`--disallowedTools`](https://code.claude.com/docs/en/cli-reference), leaving `Read` available. CAO exempts `send_message` from its server grant check and requires the whole server for `memory_recall` and `memory_store`. Claude Code still decides whether to approve these calls.
+
+Both Codex agents select `cao-writable` and set `sandbox_mode` and `approval_policy: never` in `codexConfig`. CAO supplies the MCP transport and these overrides for the session. Calls requiring approval are refused unless pre-approved.
+
+- The supervisor sets `mcp_servers.cao-mcp-server.default_tools_approval_mode: approve`. Its prompt restricts `assign` and `handoff` to `ideos_developer` and `ideos_reviewer`. The Codex supervisor’s CAO tool timeout is 600 s, so the workflow uses `assign` and avoids long handoffs
+- The developer saves each new task description. For a review, the supervisor gives the reviewer absolute paths to the developer’s task file, report and changed files. The reviewer returns the full text in its callback. The developer saves it verbatim under `.cao/reviews/` at the start of the next revision
+- The developer sets `mcp_servers.cao-mcp-server.tools.<tool>.approval_mode: approve` for exactly `send_message`, `memory_recall` and `memory_store`. Leave the server default unset. This limits the grants IDEOS adds without revoking independent user settings
+
+Both Codex profiles declare the same nine names in `mcpServers.cao-mcp-server.env_vars`. Keep values, including the elastic release token, out of the profiles.
+
+| Purpose | Names |
+| --- | --- |
+| Sender identity and callback routing | `CAO_TERMINAL_ID`, `CAO_CALLBACK_TERMINAL_ID`, `CAO_CALLBACK_URL` |
+| Elastic gateway authentication and worker completion | `CAO_ELASTIC_WORKER_ID`, `CAO_ELASTIC_RELEASE_TOKEN`, `CAO_ELASTIC_BROKER_URL` |
+| Shared memory, project scope and request timeout | `CAO_MEMORY_API_URL`, `CAO_PROJECT_ID`, `CAO_MCP_REQUEST_TIMEOUT` |
+
+**Acceptance criteria**
+
+- CAO 2.5.5 parses temporary copies of all three profiles. Its real command builders emit the models and efforts above, including `--model claude-opus-5-6 --effort max` for the reviewer
+- The reviewer command uses `--permission-mode auto` without `--dangerously-skip-permissions`. It denies native writes and shell execution while retaining reads and CAO MCP access. The drift guard checks the supervisor’s IDEOS-only delegation rule and both prompts’ review instructions
+- Both Codex commands select `--profile cao-writable` without `--yolo`, set the specified sandbox and `never`, and pass all nine environment names. Only the supervisor grants server-wide approval. The developer approves exactly the three named tools
+- `aws-cao` installs CAO and selects the terminal backend without creating a Codex home or touching an existing profile
+- Codex CLI 0.179.0 loads both commands’ overrides with no profile file. Plain `codex --profile cao-writable` also loads configuration with the file absent or containing the two previous settings
+- The developer’s command-line settings override `read-only`, `on-request` and a `prompt` override for `send_message` in the profile. Codex rejects an invalid approval mode at each configured path
+- The bundled `gpt-6.3-astra` catalog supports both requested efforts. Codex accepts `high` and `xhigh` and rejects an empty effort. Claude Code lists `max` as its highest effort
+- The role and migration suites, playbook syntax check and `git diff --check` pass using temporary homes, without running bootstrap or changing real account settings
+
+**After provisioning**
+
+1. Confirm `claude --version` reports 2.1.354 or later. If older, run `brew upgrade --cask claude-code` and check again
+2. Use a fresh `ideos_code_supervisor` on Codex to assign a trivial task to `ideos_developer`. Have the developer store a test note with `memory_store` and use `send_message` to return its key and absolute paths to the task file, report and changed files. Verify both tools report success and the supervisor receives and acknowledges the key after returning to idle
+3. Assign a trivial review to `ideos_reviewer` using those paths. Confirm it runs in `auto` mode, reads the files, recalls the test note with `memory_recall`, stores a review note with `memory_store` and returns the review and note key with `send_message` without waiting for a permission prompt. Confirm the idle supervisor receives and acknowledges the review. For both workers, verify explicit callbacks in the inbox. Automatic forwarding alone cannot prove delivery
+4. Have the reviewer try `Write` on a new scratch path and `Bash` with `pwd`. Both tools must be unavailable or refused immediately. If any step waits for approval, the reviewer permission decision stays open. Verify that no permission prompt appears and no file is created
+
+A possible fallback is `default` mode with Claude Code `permissions.allow` rules for `mcp__cao-mcp-server__send_message`, `mcp__cao-mcp-server__memory_recall` and `mcp__cao-mcp-server__memory_store`. This requires a settings file, which the current per-profile design excludes. Only the user can decide to adopt this fallback.
 
 ## Next: define the CAO workflow
 
-Workflow-specific skills and further profile changes are not specified until the workflow they serve is written down. Task 3 only carries the existing provider choices into IDEOS-managed copies of the built-ins. Earlier drafts of this spec planned them by porting the old `code_supervisor` loop into skills. Those tasks are in git history at `40e4a36`.
+Workflow-specific skills and further profile changes are not specified until the workflow they serve is written down. Task 3 introduced IDEOS-managed copies of the built-ins. Task 4 sets their launch defaults. Earlier drafts of this spec planned them by porting the old `code_supervisor` loop into skills. Those tasks are in git history at `40e4a36`.
 
 The workflow definition uses two sources of evidence:
 
@@ -211,7 +252,7 @@ For each stage, the definition states who does it, what it produces, what must b
 - Is spec review a standard stage?
 - Who commits?
 - Do tasks live in the spec or in separate task files?
-- Which provider does each role use? Answered for the three shipped profiles: `ideos_code_supervisor` and `ideos_reviewer` use Claude Code, and `ideos_developer` uses Codex with `cao-writable`; providers for any future roles remain undecided
+- Which provider does each role use? The supervisor and developer use Codex. The reviewer uses Claude Code. Task 4 records the model and effort pins. Providers for any future roles remain undecided
 
 Skills and profiles are then derived from the gaps the built-ins leave.
 

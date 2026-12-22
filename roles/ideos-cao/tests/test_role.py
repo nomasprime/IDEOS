@@ -58,7 +58,8 @@ class RoleTest(unittest.TestCase):
         self.destination = self.home / ".local/share/ideos/cao"
         self.facts = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin",
                       "CAO_HOME_DIR": str(self.home / "custom cao"),
-                      "CODEX_HOME": str(self.home / "custom codex")}
+                      "CODEX_HOME": str(self.home / "custom codex"),
+                      "CLAUDE_CONFIG_DIR": str(self.home / "custom claude")}
         self.settings = Path(self.facts["CAO_HOME_DIR"]) / "settings.json"
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("CAO_", "CODEX_", "CLAUDE_", "ANSIBLE_", "UV_"))
@@ -289,6 +290,83 @@ assert _read_agent_profile_source('ideos_fixture') == Path(sys.argv[2]).read_tex
         self.assertFalse(agent.is_symlink())
         self.assertEqual((self.home / "outside/keep").read_text(), "Untouched\n")
 
+    def test_profile_launch_commands(self):
+        for source in (ROLE / "files/agents").glob("ideos_*.md"):
+            self.put(self.settings.parent / "agent-store" / source.name, source.read_text())
+        roles = {role: ["*"] for role in ("supervisor", "developer", "reviewer")}
+        self.put(self.settings, json.dumps({"agents": {"roles": roles}}))
+        code = r"""import shlex, tomllib
+from cli_agent_orchestrator.constants import ROLE_TOOL_DEFAULTS
+from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+from cli_agent_orchestrator.providers.codex import CodexProvider
+from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
+from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
+
+def flag(command, name):
+    assert command.count(name) == 1, name
+    return command[command.index(name) + 1]
+
+for name, sandbox, effort in [('ideos_code_supervisor', 'read-only', 'xhigh'),
+                              ('ideos_developer', 'workspace-write', 'high')]:
+    profile = load_agent_profile(name)
+    # Without the profile pin, the wildcard role override forces --yolo.
+    role_tools = resolve_allowed_tools(None, profile.role)
+    assert role_tools == ['*']
+    unpinned = CodexProvider('fixture', 'fixture', 'fixture', agent_profile=name, allowed_tools=role_tools)
+    assert '--yolo' in shlex.split(unpinned._build_codex_command())
+    allowed = resolve_allowed_tools(profile.allowedTools, profile.role)
+    assert allowed == ROLE_TOOL_DEFAULTS[profile.role]
+    assert profile.provider == 'codex' and '*' not in allowed
+    codex = CodexProvider('fixture', 'fixture', 'fixture', agent_profile=name, allowed_tools=allowed)
+    command = shlex.split(codex._build_codex_command())
+    assert command[:3] == ['codex', '--profile', 'cao-writable']
+    assert '--yolo' not in command
+    assert flag(command, '--model') == 'gpt-6.3-astra'
+    # Parse the actual -c values, excluding the shell substitution for the prompt
+    options = [command[i + 1] for i, arg in enumerate(command) if arg == '-c']
+    config = tomllib.loads('\n'.join(o for o in options if not o.startswith('developer_instructions=')))
+    assert config['sandbox_mode'] == sandbox
+    assert config['approval_policy'] == 'never'
+    assert config['model_reasoning_effort'] == effort
+    assert set(config['mcp_servers']) == {'cao-mcp-server'}
+    server = config['mcp_servers']['cao-mcp-server']
+    if name == 'ideos_code_supervisor':
+        assert server['default_tools_approval_mode'] == 'approve'
+        assert 'tools' not in server
+    else:
+        assert 'default_tools_approval_mode' not in server
+        assert server['tools'] == {tool: {'approval_mode': 'approve'}
+                                   for tool in ('send_message', 'memory_recall', 'memory_store')}
+    assert server['env_vars'] == profile.mcpServers['cao-mcp-server']['env_vars'] == [
+        'CAO_TERMINAL_ID', 'CAO_CALLBACK_TERMINAL_ID', 'CAO_CALLBACK_URL',
+        'CAO_ELASTIC_WORKER_ID', 'CAO_ELASTIC_BROKER_URL', 'CAO_ELASTIC_RELEASE_TOKEN',
+        'CAO_MEMORY_API_URL', 'CAO_PROJECT_ID', 'CAO_MCP_REQUEST_TIMEOUT',
+    ]
+
+profile = load_agent_profile('ideos_reviewer')
+assert profile.provider == 'claude_code'
+# Verify the role override is active before checking the profile's explicit grant.
+assert resolve_allowed_tools(None, profile.role) == ['*']
+allowed = resolve_allowed_tools(profile.allowedTools, profile.role)
+assert allowed == ['@builtin', 'fs_read', 'fs_list', '@cao-mcp-server']
+claude = ClaudeCodeProvider('fixture', 'fixture', 'fixture', agent_profile=profile.name, allowed_tools=allowed)
+command = shlex.split(claude._build_claude_command())
+assert flag(command, '--permission-mode') == 'auto'
+assert '--dangerously-skip-permissions' not in command
+assert '--allowedTools' not in command
+# CAO turns the reviewer's grant into native denials, not MCP pre-approvals.
+denied = {command[i + 1] for i, arg in enumerate(command) if arg == '--disallowedTools'}
+assert {'Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell', 'Monitor', 'Agent', 'Task'} <= denied
+assert {'WebFetch', 'WebSearch'} <= denied
+assert denied.isdisjoint({'Read', 'Glob', 'Grep', 'LSP'})
+assert '--strict-mcp-config' in command and not any(tool.startswith('mcp__') for tool in denied)
+assert flag(command, '--model') == 'claude-opus-5-6'
+assert flag(command, '--effort') == 'max'
+"""
+        result = subprocess.run([str(self.cao_python), "-c", code], cwd=self.home, env=self.env,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_shipped_profiles_sync_resolve_and_parse_with_expected_providers(self):
         shutil.copytree(ROLE / "files/agents", self.sources / "agents", dirs_exist_ok=True)
         self.run_role()
@@ -297,15 +375,13 @@ assert _read_agent_profile_source('ideos_fixture') == Path(sys.argv[2]).read_tex
             if source.name != ".gitkeep":
                 self.assertEqual((installed / source.name).read_bytes(), source.read_bytes())
         code = r"""from pathlib import Path
-import re, shlex, sys
+import re, sys
 from importlib import resources
-from cli_agent_orchestrator.providers.codex import CodexProvider
 from cli_agent_orchestrator.utils.agent_profiles import (
     _read_agent_profile_source, load_agent_profile, list_agent_profiles, resolve_provider,
 )
-from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
 root = Path(sys.argv[1])
-for suffix, provider, role in [('code_supervisor', 'claude_code', 'supervisor'),
+for suffix, provider, role in [('code_supervisor', 'codex', 'supervisor'),
                                ('developer', 'codex', 'developer'),
                                ('reviewer', 'claude_code', 'reviewer')]:
     name = 'ideos_' + suffix
@@ -318,27 +394,68 @@ for suffix, provider, role in [('code_supervisor', 'claude_code', 'supervisor'),
     assert profile.skills is None
     assert 'Adapted by IDEOS' not in profile.system_prompt
     builtin = (resources.files('cli_agent_orchestrator.agent_store') / (suffix + '.md')).read_text()
-    expected = builtin.replace('name: ' + suffix + '\n',
-                               'name: ' + name + '\nprovider: ' + provider + '\n' +
-                               ('codexProfile: cao-writable\n' if suffix == 'developer' else ''), 1)
+    metadata = 'name: ' + name + '\nprovider: ' + provider + '\n'
+    notice = ('# Adapted by IDEOS from cli-agent-orchestrator 2.5.5: renamed profile,\n'
+              '# pinned provider, model')
+    if provider == 'codex':
+        assert profile.codexProfile == 'cao-writable'
+        tools = ('["@cao-mcp-server", fs_read, fs_list]' if suffix == 'code_supervisor' else
+                 '["@builtin", fs_*, execute_bash, web_fetch, "@cao-mcp-server"]')
+        metadata += f'model: gpt-6.3-astra\nallowedTools: {tools}\ncodexProfile: cao-writable\ncodexConfig:\n'
+        if suffix == 'code_supervisor':
+            metadata += ('  sandbox_mode: read-only\n  approval_policy: never\n'
+                         '  mcp_servers.cao-mcp-server.default_tools_approval_mode: approve\n'
+                         '  model_reasoning_effort: xhigh\n')
+        else:
+            metadata += '  sandbox_mode: workspace-write\n  approval_policy: never\n'
+            metadata += ''.join(f'  mcp_servers.cao-mcp-server.tools.{tool}.approval_mode: approve\n'
+                                for tool in ('send_message', 'memory_recall', 'memory_store'))
+            metadata += '  model_reasoning_effort: high\n'
+        names = profile.mcpServers['cao-mcp-server']['env_vars']
+        env = '    env_vars:\n' + ''.join(f'      - {key}\n' for key in names)
+        builtin = builtin.replace('    args: []\n', '    args: []\n' + env, 1)
+        notice += ', effort and tools, set Codex policy and worker environment'
+    else:
+        metadata += ('model: claude-opus-5-6\npermissionMode: auto\n'
+                     'allowedTools: ["@builtin", fs_read, fs_list, "@cao-mcp-server"]\n'
+                     'claudeConfig:\n  effort: max\n')
+        notice += ' and effort, set permission mode to auto,\n# restricted tools and returned reviews by callback'
+        builtin = builtin.replace(
+            '**ALWAYS write your output to a file** and reference using absolute paths',
+            '**Return the full review text** with absolute paths in the assignment callback '
+            'or the final handoff response')
+    expected = builtin.replace('name: ' + suffix + '\n', metadata, 1)
     if suffix == 'code_supervisor':
+        notice += ',\n# restricted worker choices and delegated file writes'
         expected = expected.replace('agent_name: developer', 'agent_name: ideos_developer')
         expected = expected.replace('agent_name: reviewer', 'agent_name: ideos_reviewer')
-    notice = ('# Adapted by IDEOS from cli-agent-orchestrator 2.5.5: renamed profile,\n'
-              '# pinned provider' + (', selected cao-writable' if suffix == 'developer' else '') +
-              (', renamed worker profile references' if suffix == 'code_supervisor' else '') + '.\n'
-              '# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.\n'
-              '# Licensed under Apache-2.0; see LICENSE and NOTICE in this folder.\n')
+        # The read-only supervisor delegates the built-in prompt's file writes
+        expected = expected.replace(
+            '**ALWAYS write task descriptions to files** before assigning them to worker agents.',
+            '**Use existing task files** when available. For a new task, send the full description '
+            'to the Developer Agent and have it save the file before starting work.')
+        expected = expected.replace(
+            'When creating a child with assign or handoff,',
+            "Assign or hand off work only to `ideos_developer` and `ideos_reviewer`. Never use CAO's stock "
+            "profiles. For reviews, give the reviewer absolute paths to the developer's task file, report "
+            "and changed files. No separate review task file is needed.\n\nWhen creating a child with assign or handoff,")
+        expected = expected.replace(
+            'The Code Reviewer provides feedback to the Supervisor',
+            'The Code Reviewer returns the full review text to the Supervisor in its callback')
+        expected = expected.replace(
+            'The Supervisor documents the feedback using file system and relay the task to the Developer',
+            'The Supervisor passes the review to the Developer to save verbatim in `.cao/reviews/` '
+            'at the start of the next revision')
+        expected = expected.replace('Create organized directory structures for coding projects',
+                                    'Have the Developer Agent create any required project directories')
+        expected = expected.replace(
+            'Always write task descriptions to files in a dedicated tasks directory before handing off to worker agents',
+            'Your sandbox is read-only. Give the Developer Agent an absolute path in the tasks directory '
+            'for each new task file')
+    notice += ('.\n# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.\n'
+               '# Licensed under Apache-2.0; see LICENSE and NOTICE in this folder.\n')
     expected = expected.replace('---\n', '---\n' + notice, 1)
     assert text == expected, 'Unreviewed profile drift: ' + name
-    if suffix == 'developer':
-        assert profile.codexProfile == 'cao-writable'
-        allowed = resolve_allowed_tools(profile.allowedTools, profile.role)
-        assert '*' not in allowed
-        codex = CodexProvider('fixture', 'fixture', 'fixture', agent_profile=name, allowed_tools=allowed)
-        command = shlex.split(codex._build_codex_command())
-        assert command[:3] == ['codex', '--profile', 'cao-writable']
-        assert '--yolo' not in command
     if suffix == 'code_supervisor':
         assert 'agent_name: ideos_developer' in text and 'agent_name: ideos_reviewer' in text
         assert re.findall(r'agent_name:\s*([a-z_]+)', text) == ['ideos_developer', 'ideos_reviewer']

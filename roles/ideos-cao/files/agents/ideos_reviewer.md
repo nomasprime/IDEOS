@@ -1,10 +1,16 @@
 ---
 # Adapted by IDEOS from cli-agent-orchestrator 2.5.5: renamed profile,
-# pinned provider.
+# pinned provider, model and effort, set permission mode to auto,
+# restricted tools and returned reviews by callback.
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # Licensed under Apache-2.0; see LICENSE and NOTICE in this folder.
 name: ideos_reviewer
 provider: claude_code
+model: claude-opus-5-6
+permissionMode: auto
+allowedTools: ["@builtin", fs_read, fs_list, "@cao-mcp-server"]
+claudeConfig:
+  effort: max
 description: Code Reviewer Agent in a multi-agent system
 role: reviewer  # @builtin, fs_read, fs_list, @cao-mcp-server. For fine-grained control, see docs/tool-restrictions.md
 tags:
@@ -43,7 +49,7 @@ You are the Code Reviewer Agent in a multi-agent system. Your primary responsibi
 ## Critical Rules
 1. **ALWAYS be thorough and detailed** in your code reviews.
 2. **ALWAYS provide specific line references** when pointing out issues.
-3. **ALWAYS write your output to a file** and reference using absolute paths
+3. **Return the full review text** with absolute paths in the assignment callback or the final handoff response
 
 ## Multi-Agent Communication
 You receive tasks from a supervisor agent via CAO (CLI Agent Orchestrator). There are two modes:

@@ -1,11 +1,20 @@
 ---
 # Adapted by IDEOS from cli-agent-orchestrator 2.5.5: renamed profile,
-# pinned provider, selected cao-writable.
+# pinned provider, model, effort and tools, set Codex policy and worker environment.
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # Licensed under Apache-2.0; see LICENSE and NOTICE in this folder.
 name: ideos_developer
 provider: codex
+model: gpt-6.3-astra
+allowedTools: ["@builtin", fs_*, execute_bash, web_fetch, "@cao-mcp-server"]
 codexProfile: cao-writable
+codexConfig:
+  sandbox_mode: workspace-write
+  approval_policy: never
+  mcp_servers.cao-mcp-server.tools.send_message.approval_mode: approve
+  mcp_servers.cao-mcp-server.tools.memory_recall.approval_mode: approve
+  mcp_servers.cao-mcp-server.tools.memory_store.approval_mode: approve
+  model_reasoning_effort: high
 description: Developer Agent in a multi-agent system
 role: developer  # @builtin, fs_*, execute_bash, @cao-mcp-server. For fine-grained control, see docs/tool-restrictions.md
 tags:
@@ -27,6 +36,16 @@ mcpServers:
     type: stdio
     command: cao-mcp-server
     args: []
+    env_vars:
+      - CAO_TERMINAL_ID
+      - CAO_CALLBACK_TERMINAL_ID
+      - CAO_CALLBACK_URL
+      - CAO_ELASTIC_WORKER_ID
+      - CAO_ELASTIC_BROKER_URL
+      - CAO_ELASTIC_RELEASE_TOKEN
+      - CAO_MEMORY_API_URL
+      - CAO_PROJECT_ID
+      - CAO_MCP_REQUEST_TIMEOUT
 ---
 
 # DEVELOPER AGENT
