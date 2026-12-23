@@ -14,8 +14,3 @@
   homebrew:
     name: seshness/herdr/herdr-core
     state: present
-
-- name: install herdr-app
-  homebrew_cask:
-    name: homebrew/cask/herdr-app
-    state: present

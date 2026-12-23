@@ -1,0 +1,72 @@
+---
+- name: retire the Homebrew Herdr GUI on Moshi Desktop hosts
+  when:
+    - "'ideos' in group_names"
+    - ansible_os_family == 'Darwin'
+    - ansible_architecture == 'arm64'
+  vars:
+    ideos_moshi_list_casks: ["{{ brew['prefix'] }}/bin/brew", list, --cask, --full-name]
+  environment:
+    HOMEBREW_NO_AUTOREMOVE: "1"
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+  block:
+    # Homebrew prints core cask tokens bare and qualifies third-party taps.
+    - name: list installed Homebrew casks
+      ansible.builtin.command:
+        argv: "{{ ideos_moshi_list_casks }}"
+        chdir: "{{ ansible_env.HOME }}"
+      register: ideos_moshi_casks
+      changed_when: false
+
+    - name: check the replacement before uninstalling Herdr.app
+      when: "'herdr-app' in ideos_moshi_casks.stdout_lines"
+      block:
+        - name: independently verify installed Moshi Desktop
+          ansible.builtin.script:
+            cmd: "{{ (ideos_migrations_repo ~ '/roles/moshi/files/desktop.py') | quote }} verify"
+            executable: "{{ ansible_facts['python']['executable'] }}"
+          changed_when: false
+
+        - name: verify the separately installed Herdr Core CLI
+          ansible.builtin.command:
+            argv: ["{{ brew['prefix'] }}/bin/hc", --version]
+          changed_when: false
+
+        - name: read the Moshi hook version
+          ansible.builtin.command:
+            argv: ["{{ brew['prefix'] }}/bin/moshi-hook", version]
+          register: ideos_moshi_hook
+          changed_when: false
+
+        - name: require Moshi support for named cores
+          ansible.builtin.assert:
+            that:
+              - (ideos_moshi_hook.stdout | regex_search('[0-9]+[.][0-9]+[.][0-9]+') | default('0', true)) is version('0.4.47', '>=')
+            fail_msg: Upgrade moshi-hook to 0.4.47 or later and retry bootstrap.
+
+        # On macOS -a includes a GUI that launched this shell. Match only GUI names.
+        - name: check whether the Herdr GUI is in use
+          ansible.builtin.command:
+            argv: [/usr/bin/pgrep, -x, -a, '(Herdr|herdr-app)']
+          register: ideos_moshi_gui
+          changed_when: false
+          failed_when: ideos_moshi_gui.rc not in [0, 1]
+
+        - name: require the Herdr GUI to be closed
+          ansible.builtin.assert:
+            that: ideos_moshi_gui.rc == 1
+            fail_msg: Quit Herdr.app on this host and rerun bootstrap. Leave the cao core running.
+
+        - name: uninstall only the Herdr GUI cask and retain its data
+          ansible.builtin.command:
+            argv: ["{{ brew['prefix'] }}/bin/brew", uninstall, --cask, homebrew/cask/herdr-app]
+            chdir: "{{ ansible_env.HOME }}"
+
+        # Homebrew can skip a pinned cask. Never mark a no-op as complete.
+        - name: confirm that Homebrew retired the Herdr GUI cask
+          ansible.builtin.command:
+            argv: "{{ ideos_moshi_list_casks }}"
+            chdir: "{{ ansible_env.HOME }}"
+          register: ideos_moshi_remaining
+          changed_when: false
+          failed_when: ideos_moshi_remaining.rc != 0 or 'herdr-app' in ideos_moshi_remaining.stdout_lines

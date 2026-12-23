@@ -15,6 +15,14 @@
     name: moshi-hook
     state: present
 
+- name: install Moshi Desktop on Apple Silicon
+  when: ansible_os_family == 'Darwin' and ansible_architecture == 'arm64' and not ansible_check_mode
+  ansible.builtin.script:
+    cmd: desktop.py install
+    executable: "{{ ansible_facts['python']['executable'] }}"
+  register: moshi_desktop
+  changed_when: "'changed' in moshi_desktop.stdout_lines"
+
 - name: check Codex configuration directory
   ansible.builtin.stat:
     path: "{{ ansible_env.CODEX_HOME | default(ansible_env.HOME ~ '/.codex', true) }}"
