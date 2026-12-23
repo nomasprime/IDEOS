@@ -1,0 +1,5 @@
+---
+- name: install openspec
+  homebrew:
+    name: openspec
+    state: present
